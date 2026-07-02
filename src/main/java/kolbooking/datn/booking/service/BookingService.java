@@ -34,6 +34,7 @@ import kolbooking.datn.payment.domain.PaymentOrder;
 import kolbooking.datn.payment.domain.PaymentOrderStatus;
 import kolbooking.datn.payment.repository.PaymentOrderRepository;
 import kolbooking.datn.payment.service.WalletService;
+import kolbooking.datn.product.repository.ProductApplicationRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -65,6 +66,7 @@ public class BookingService {
     private final BrandProfileService brandProfileService;
     private final WalletService walletService;
     private final PaymentOrderRepository paymentOrderRepository;
+    private final ProductApplicationRepository applicationRepository;
     private final ApplicationEventPublisher eventPublisher;
 
     @Lazy
@@ -315,7 +317,31 @@ public class BookingService {
 
     public BookingResponse getBookingForParticipant(Long bookingId) {
         Booking b = requireBookingForEither(bookingId);
-        return BookingMapper.toDto(b, deliverableRepository.findByBookingId(b.getId()));
+        String kolApplicationDocumentUrl = applicationRepository.findByBookingId(b.getId())
+                .map(a -> extractApplicationDocumentUrl(a.getMessage()))
+                .orElse(null);
+        return BookingMapper.toDto(b, deliverableRepository.findByBookingId(b.getId()),
+                kolApplicationDocumentUrl);
+    }
+
+    /**
+     * Pulls the document URL out of a KOL's application message. The frontend embeds it as a
+     * leading {@code "Tài liệu đính kèm: <url>"} line (see {@code lib/products/application-documents.ts}
+     * and {@code lib/applications/message.ts}); everything else is the KOL's free-text pitch.
+     * Returns {@code null} for legacy applications that predate the attachment feature.
+     */
+    private static final String APPLICATION_DOCUMENT_PREFIX = "Tài liệu đính kèm:";
+
+    static String extractApplicationDocumentUrl(String message) {
+        if (message == null || message.isBlank()) return null;
+        for (String line : message.split("\n")) {
+            String trimmed = line.strip();
+            if (trimmed.startsWith(APPLICATION_DOCUMENT_PREFIX)) {
+                String url = trimmed.substring(APPLICATION_DOCUMENT_PREFIX.length()).strip();
+                if (!url.isEmpty()) return url;
+            }
+        }
+        return null;
     }
 
     public Booking getBookingEntity(Long bookingId) {

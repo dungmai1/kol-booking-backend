@@ -31,5 +31,7 @@ public record BookingResponse(
         String invoiceUrl,
         Instant createdAt,
         Instant updatedAt,
-        List<SubmittedDeliverableDto> submittedDeliverables
+        List<SubmittedDeliverableDto> submittedDeliverables,
+        /** Document the KOL attached when applying to the product this booking was created from. */
+        String kolApplicationDocumentUrl
 ) {}

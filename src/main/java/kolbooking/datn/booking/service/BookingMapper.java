@@ -18,6 +18,11 @@ public final class BookingMapper {
     }
 
     public static BookingResponse toDto(Booking b, List<BookingDeliverable> deliverables) {
+        return toDto(b, deliverables, null);
+    }
+
+    public static BookingResponse toDto(Booking b, List<BookingDeliverable> deliverables,
+                                        String kolApplicationDocumentUrl) {
         List<SubmittedDeliverableDto> mapped = deliverables.stream()
                 .map(d -> new SubmittedDeliverableDto(
                         d.getId(), d.getType(), d.getPlatform(),
@@ -34,7 +39,8 @@ public final class BookingMapper {
                 b.getStatus(), b.getRejectReason(), b.getCancelReason(),
                 b.getRevisionFeedback(), b.getRevisionRequestedAt(),
                 b.getInvoiceUrl(), b.getCreatedAt(), b.getUpdatedAt(),
-                mapped
+                mapped,
+                kolApplicationDocumentUrl
         );
     }
 

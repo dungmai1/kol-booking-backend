@@ -38,4 +38,25 @@ class BookingMapperTest {
 
         assertEquals("/uploads/2026/06/brief.pdf", response.attachmentUrl());
     }
+
+    @Test
+    void toDto_carriesKolApplicationDocumentUrl() {
+        Booking booking = Booking.builder()
+                .id(435L)
+                .brandProfileId(10L)
+                .kolProfileId(20L)
+                .campaignTitle("Summer Launch")
+                .deliverables("One TikTok video")
+                .budget(new BigDecimal("5000000"))
+                .platformFeePercent(BigDecimal.TEN)
+                .status(BookingStatus.PENDING)
+                .createdAt(Instant.now())
+                .updatedAt(Instant.now())
+                .build();
+
+        BookingResponse response = BookingMapper.toDto(
+                booking, java.util.List.of(), "/uploads/2026/07/portfolio.pdf");
+
+        assertEquals("/uploads/2026/07/portfolio.pdf", response.kolApplicationDocumentUrl());
+    }
 }
