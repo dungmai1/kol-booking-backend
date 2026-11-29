@@ -1,5 +1,6 @@
 package kolbooking.datn.ai.service;
 
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import kolbooking.datn.kol.domain.Platform;
 import kolbooking.datn.kol.dto.KolAiCriteria;
 import kolbooking.datn.kol.dto.KolAiQuery;
@@ -18,7 +19,7 @@ import static org.assertj.core.api.Assertions.*;
 
 class KolRecommendationRankerTest {
     private static final KolRecommendationRanker DEFAULT_RANKER =
-            new KolRecommendationRanker(false, false, false, false);
+            new KolRecommendationRanker(false, false, false, false, new SimpleMeterRegistry());
 
     @Test
     void exactMatchScoresHundredAndIdenticalMatchesTie() {
@@ -81,7 +82,7 @@ class KolRecommendationRankerTest {
 
     @Test
     void zeroSampleRatingIsMissingNotAZeroMetric() {
-        KolRecommendationRanker ratingOn = new KolRecommendationRanker(false, true, false, false);
+        KolRecommendationRanker ratingOn = new KolRecommendationRanker(false, true, false, false, new SimpleMeterRegistry());
         KolAiQuery query = new KolAiQuery(KolAiCriteria.empty(),
                 new KolAiCriteria(null, Set.of(), 100_000L, null, null, null, null, null, null, null), null);
         Candidate zeroReviews = new Candidate(new Row(1L, "kol-1", "KOL 1", null,
@@ -110,6 +111,53 @@ class KolRecommendationRankerTest {
         assertThat(match.score()).isNull();
         assertThat(match.coverage()).isNull();
         assertThat(match.reasonCodes()).contains("SCORE_UNAVAILABLE");
+    }
+
+    @Test
+    void platformGapNamesTheMissingPieceInsteadOfDenyingAMatchedChannel() {
+        KolAiQuery query = new KolAiQuery(
+                new KolAiCriteria(null, Set.of(Platform.TIKTOK), 100_000L, null, null, null, null, null, null, null),
+                new KolAiCriteria(null, Set.of(), null, null, null, new BigDecimal("8000000"), null, null, null, null),
+                null);
+        Candidate candidate = candidate(1, List.of(channel(11, "TIKTOK", 126_000L)),
+                List.of(pricing(21, "POST", "12000000")), List.of(), 0);
+
+        Ranked match = DEFAULT_RANKER.rank(List.of(candidate), query).get(0);
+
+        assertThat(match.reason()).contains("kênh TIKTOK 126000 follower");
+        assertThat(match.reason()).doesNotContain("chưa có kênh");
+        assertThat(match.reason()).contains("chưa có gói TIKTOK");
+        assertThat(match.reasonCodes()).contains("PLATFORM_MISMATCH", "BUDGET_OUT_OF_RANGE")
+                .doesNotContain("PLATFORM_MATCH");
+    }
+
+    @Test
+    void matchingPlatformWithoutBudgetConstraintHasNoContradictoryGap() {
+        KolAiQuery query = new KolAiQuery(
+                new KolAiCriteria(null, Set.of(Platform.TIKTOK), 100_000L, null, null, null, null, null, null, null),
+                KolAiCriteria.empty(), null);
+        Candidate candidate = candidate(1, List.of(channel(11, "TIKTOK", 126_000L)), List.of(), List.of(), 0);
+
+        Ranked match = DEFAULT_RANKER.rank(List.of(candidate), query).get(0);
+
+        assertThat(match.score()).isEqualTo(100);
+        assertThat(match.reason()).doesNotContain("Chưa khớp");
+        assertThat(match.reasonCodes()).contains("PLATFORM_MATCH").doesNotContain("PLATFORM_MISMATCH");
+    }
+
+    @Test
+    void partialPlatformOnlyNamesThePlatformsThatAreActuallyMissing() {
+        KolAiQuery query = new KolAiQuery(KolAiCriteria.empty(),
+                new KolAiCriteria(null, Set.of(Platform.TIKTOK, Platform.YOUTUBE), null, null, null, null,
+                        null, null, null, null),
+                null);
+        Candidate candidate = candidate(1, List.of(channel(11, "TIKTOK", 126_000L)), List.of(), List.of(), 0);
+
+        Ranked match = DEFAULT_RANKER.rank(List.of(candidate), query).get(0);
+
+        assertThat(match.reason()).contains("chưa có kênh YOUTUBE");
+        assertThat(match.reason()).doesNotContain("chưa có kênh TIKTOK");
+        assertThat(match.reasonCodes()).contains("PLATFORM_PARTIAL");
     }
 
     @Test

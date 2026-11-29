@@ -1,6 +1,7 @@
 package kolbooking.datn.ai.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import kolbooking.datn.ai.client.AiPlannerClient;
 import kolbooking.datn.ai.dto.AiChatRequest;
 import kolbooking.datn.ai.dto.AiPlanning.*;
@@ -51,7 +52,8 @@ class AiAssistantServiceTest {
         AiConversationRepository store = mock(AiConversationRepository.class);
         when(store.lockApprovedBrand(42)).thenReturn(Optional.empty());
         var service = new AiAssistantService(new AiConversationService(store, json), planner,
-                new AiCriteriaValidator(new AiToolRegistry(new KolSearchTool())), resolver, search, categories, false, 1);
+                new AiCriteriaValidator(new AiToolRegistry(new KolSearchTool())), resolver, search, categories, false, 1,
+                new SimpleMeterRegistry());
         assertThatThrownBy(() -> service.chat(new AiChatRequest(UUID.randomUUID().toString(), "TikTok", null)))
                 .isInstanceOfSatisfying(BusinessException.class, ex -> {
                     assertThat(ex.getStatus().value()).isEqualTo(403);
@@ -65,7 +67,8 @@ class AiAssistantServiceTest {
     @Test
     void plannerOutageIsReportedWhenStructuredFallbackIsDisabled() {
         UUID id = UUID.randomUUID();
-        var service = new AiAssistantService(conversations, planner, validator, resolver, search, categories, false, 1);
+        var service = new AiAssistantService(conversations, planner, validator, resolver, search, categories, false, 1,
+                new SimpleMeterRegistry());
         when(conversations.begin(null, 42)).thenReturn(
                 new AiConversationService.Turn(id, UUID.randomUUID(), 5, 42, 0, State.empty(), true));
         when(categories.findAll(any(Pageable.class))).thenReturn(Page.empty());
@@ -82,7 +85,8 @@ class AiAssistantServiceTest {
     @Test
     void legacyKeepsEnvelopeAndV2OptsInToValidatedState() {
         UUID id = UUID.randomUUID();
-        var service = new AiAssistantService(conversations, planner, validator, resolver, search, categories, false, 1);
+        var service = new AiAssistantService(conversations, planner, validator, resolver, search, categories, false, 1,
+                new SimpleMeterRegistry());
         when(conversations.begin(null, 42)).thenReturn(new AiConversationService.Turn(id, UUID.randomUUID(), 5, 42, 0,
                 State.empty(), true));
         when(categories.findAll(any(Pageable.class))).thenReturn(Page.empty());

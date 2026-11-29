@@ -3,6 +3,8 @@ package kolbooking.datn.ai.service;
 import kolbooking.datn.ai.dto.AiKolMatch;
 import kolbooking.datn.ai.dto.KolRecommendationPlatform;
 import kolbooking.datn.ai.dto.RecommendationExplanation;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import kolbooking.datn.ai.service.KolRecommendationRanker.Candidate;
 import kolbooking.datn.ai.service.KolRecommendationRanker.Ranked;
 import kolbooking.datn.booking.domain.BookingStatus;
@@ -48,6 +50,7 @@ public class AiKolSearchService {
     private final KolAiReadRepository readRepository;
     private final BookingRepository bookings;
     private final KolRecommendationRanker ranker;
+    private final MeterRegistry metrics;
 
     public record Result(List<AiKolMatch> matches, boolean hasMore, String rankingScope) {}
 
@@ -57,6 +60,7 @@ public class AiKolSearchService {
      */
     @Transactional(readOnly = true)
     public Result search(KolAiQuery query, int limit) {
+        Timer.Sample sql = Timer.start(metrics);
         int size = normalizeLimit(limit);
         List<Long> ids = kolProfiles
                 .findAll(KolAiSpecification.matches(query.required()), PageRequest.of(0, size + 1, ID_SWEEP_ORDER))
@@ -72,6 +76,7 @@ public class AiKolSearchService {
         Map<Long, List<PackageRow>> packages = readRepository.packages(pageIds);
         Map<Long, List<String>> categories = readRepository.categorySlugs(pageIds);
         Map<Long, Long> completed = completedBookings(pageIds);
+        sql.stop(Timer.builder("ai.search.sql").publishPercentiles(0.5, 0.95).register(metrics));
 
         List<Candidate> candidates = new ArrayList<>();
         for (Long kolId : pageIds) {

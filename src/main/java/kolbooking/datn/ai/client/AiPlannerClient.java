@@ -80,7 +80,8 @@ public class AiPlannerClient {
             outcome = ex.getErrorCode();
             throw ex;
         } finally {
-            sample.stop(metrics.timer("ai.planner.request", "outcome", outcome));
+            sample.stop(Timer.builder("ai.planner.request").tag("outcome", outcome)
+                    .publishPercentiles(0.5, 0.95).register(metrics));
         }
     }
 

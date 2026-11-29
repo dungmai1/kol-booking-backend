@@ -1,5 +1,7 @@
 package kolbooking.datn.ai.service;
 
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import kolbooking.datn.kol.domain.Platform;
 import kolbooking.datn.kol.domain.PricingPackageType;
 import kolbooking.datn.kol.dto.KolAiCriteria;
@@ -85,16 +87,19 @@ public class KolRecommendationRanker {
     private final boolean ratingEnabled;
     private final boolean completedHistoryEnabled;
     private final boolean goalFitEnabled;
+    private final MeterRegistry metrics;
 
     public KolRecommendationRanker(
             @Value("${app.ai-assistant.ranking.engagement-enabled:false}") boolean engagementEnabled,
             @Value("${app.ai-assistant.ranking.rating-enabled:false}") boolean ratingEnabled,
             @Value("${app.ai-assistant.ranking.completed-history-enabled:false}") boolean completedHistoryEnabled,
-            @Value("${app.ai-assistant.ranking.goal-fit-enabled:false}") boolean goalFitEnabled) {
+            @Value("${app.ai-assistant.ranking.goal-fit-enabled:false}") boolean goalFitEnabled,
+            MeterRegistry metrics) {
         this.engagementEnabled = engagementEnabled;
         this.ratingEnabled = ratingEnabled;
         this.completedHistoryEnabled = completedHistoryEnabled;
         this.goalFitEnabled = goalFitEnabled;
+        this.metrics = metrics;
     }
 
     public record Candidate(Row row, List<ChannelRow> channels, List<PackageRow> packages,
@@ -132,13 +137,16 @@ public class KolRecommendationRanker {
                               List<String> evidenceFacts, List<String> gapFacts) {}
 
     public List<Ranked> rank(List<Candidate> candidates, KolAiQuery query) {
+        Timer.Sample evaluateSample = Timer.start(metrics);
         List<Evaluation> evaluations = new ArrayList<>();
         for (Candidate candidate : candidates) {
             Evaluation evaluation = evaluate(candidate, query);
             if (evaluation != null) evaluations.add(evaluation);
         }
         evaluations.sort(ORDER);
+        evaluateSample.stop(Timer.builder("ai.rank.evaluate").publishPercentiles(0.5, 0.95).register(metrics));
 
+        Timer.Sample renderSample = Timer.start(metrics);
         Map<String, Long> tieCounts = evaluations.stream().collect(Collectors.groupingBy(
                 evaluation -> evaluation.score() + "/" + evaluation.coverage(), Collectors.counting()));
 
@@ -152,6 +160,7 @@ public class KolRecommendationRanker {
                     List.copyOf(codes), List.copyOf(evaluation.missing()),
                     render(evaluation, ties), evaluation.channel(), evaluation.pricing()));
         }
+        renderSample.stop(Timer.builder("ai.rank.render").publishPercentiles(0.5, 0.95).register(metrics));
         return ranked;
     }
 
@@ -193,7 +202,8 @@ public class KolRecommendationRanker {
                 satisfied += WEIGHT_BUDGET;
                 codes.add(BUDGET_IN_RANGE);
                 PackageRow fact = inRange.get(0);
-                evidenceFacts.add("gói " + fact.type() + " " + money(fact.price()) + " VND trong ngân sách");
+                evidenceFacts.add("gói " + fact.type() + " " + money(fact.price()) + " VND trên "
+                        + fact.platform() + " trong ngân sách");
             } else if (candidate.packages().isEmpty()) {
                 missing.add(MISSING_PRICING);
             } else {
@@ -212,6 +222,7 @@ public class KolRecommendationRanker {
                 missing.add(MISSING_PRICING);
             } else {
                 int qualifying = 0;
+                List<Platform> missingPlatforms = new ArrayList<>();
                 for (Platform platform : platforms) {
                     boolean hasChannel = candidate.channels().stream()
                             .anyMatch(channel -> platform.name().equalsIgnoreCase(channel.platform()));
@@ -219,6 +230,7 @@ public class KolRecommendationRanker {
                             .anyMatch(pricing -> platform.name().equalsIgnoreCase(pricing.platform())
                                     && budget.matches(pricing));
                     if (hasChannel && hasOffer) qualifying++;
+                    else missingPlatforms.add(platform);
                 }
                 double ratio = (double) qualifying / platforms.size();
                 known += WEIGHT_PLATFORM;
@@ -226,10 +238,9 @@ public class KolRecommendationRanker {
                 codes.add(ratio >= 1.0 ? PLATFORM_MATCH : ratio <= 0.0 ? PLATFORM_MISMATCH : PLATFORM_PARTIAL);
                 if (ratio >= 1.0) {
                     evidenceFacts.add("nền tảng " + names(platforms));
-                } else if (ratio <= 0.0) {
-                    gapFacts.add("chưa có kênh hoặc gói phù hợp trên " + names(platforms));
                 } else {
-                    evidenceFacts.add("nền tảng khớp " + qualifying + "/" + platforms.size());
+                    if (ratio > 0.0) evidenceFacts.add("nền tảng khớp " + qualifying + "/" + platforms.size());
+                    gapFacts.add(platformGap(candidate, missingPlatforms));
                 }
             }
         }
@@ -431,6 +442,20 @@ public class KolRecommendationRanker {
         BigDecimal max = requiredHasPrice ? required.maxPrice() : preferred.maxPrice();
         PricingPackageType type = required.serviceType() != null ? required.serviceType() : preferred.serviceType();
         return new Budget(min, max, type);
+    }
+
+    private static String platformGap(Candidate candidate, List<Platform> missing) {
+        List<String> noChannel = new ArrayList<>();
+        List<String> noOffer = new ArrayList<>();
+        for (Platform platform : missing) {
+            boolean hasChannel = candidate.channels().stream()
+                    .anyMatch(channel -> platform.name().equalsIgnoreCase(channel.platform()));
+            (hasChannel ? noOffer : noChannel).add(platform.name());
+        }
+        List<String> parts = new ArrayList<>();
+        if (!noChannel.isEmpty()) parts.add("chưa có kênh " + String.join("/", noChannel));
+        if (!noOffer.isEmpty()) parts.add("chưa có gói " + String.join("/", noOffer) + " phù hợp ngân sách/định dạng");
+        return String.join("; ", parts);
     }
 
     private static String budgetGap(Budget budget) {

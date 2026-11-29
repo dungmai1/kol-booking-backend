@@ -10,6 +10,8 @@ import kolbooking.datn.ai.dto.KolRecommendationItem;
 import kolbooking.datn.ai.dto.KolSearchCriteria;
 import kolbooking.datn.common.exception.BusinessException;
 import kolbooking.datn.common.repository.CategoryRepository;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import kolbooking.datn.common.util.SecurityUtils;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.PageRequest;
@@ -36,6 +38,7 @@ public class AiAssistantService {
     private final AiKolSearchService search;
     private final CategoryRepository categories;
     private final boolean structuredFallback;
+    private final MeterRegistry metrics;
     private final Semaphore slots;
     private final AiChatQuota quota = new AiChatQuota();
     private final ConcurrentHashMap.KeySetView<Long, Boolean> activeUsers = ConcurrentHashMap.newKeySet();
@@ -43,7 +46,8 @@ public class AiAssistantService {
     public AiAssistantService(AiConversationService conversations, AiPlannerClient planner, AiCriteriaValidator validator,
             AiCriteriaResolver resolver, AiKolSearchService search, CategoryRepository categories,
             @Value("${app.ai-assistant.structured-fallback-enabled:false}") boolean structuredFallback,
-            @Value("${app.ai-assistant.max-concurrent:8}") int maxConcurrent) {
+            @Value("${app.ai-assistant.max-concurrent:8}") int maxConcurrent,
+            MeterRegistry metrics) {
         if (maxConcurrent < 1) throw new IllegalArgumentException("Assistant concurrency limit must be positive");
         this.conversations = conversations;
         this.planner = planner;
@@ -52,10 +56,25 @@ public class AiAssistantService {
         this.search = search;
         this.categories = categories;
         this.structuredFallback = structuredFallback;
+        this.metrics = metrics;
         this.slots = new Semaphore(maxConcurrent);
     }
 
     public AiChatResponse chat(AiChatRequest request) {
+        Timer.Sample sample = Timer.start(metrics);
+        String outcome = "ok";
+        try {
+            return chatOnce(request);
+        } catch (RuntimeException failure) {
+            outcome = "error";
+            throw failure;
+        } finally {
+            sample.stop(Timer.builder("ai.chat.request").tag("outcome", outcome)
+                    .publishPercentiles(0.5, 0.95).register(metrics));
+        }
+    }
+
+    private AiChatResponse chatOnce(AiChatRequest request) {
         int version = request.schemaVersion() == null ? 1 : request.schemaVersion();
         if (version != 1 && version != 2) throw new BusinessException("Phiên bản yêu cầu không được hỗ trợ.",
                 "VALIDATION_FAILED", HttpStatus.BAD_REQUEST);
