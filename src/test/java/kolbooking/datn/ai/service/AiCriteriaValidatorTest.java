@@ -2,6 +2,8 @@ package kolbooking.datn.ai.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import kolbooking.datn.ai.dto.AiPlanning.*;
+import kolbooking.datn.ai.tool.AiToolRegistry;
+import kolbooking.datn.ai.tool.KolSearchTool;
 import kolbooking.datn.common.exception.BusinessException;
 import org.junit.jupiter.api.Test;
 
@@ -11,7 +13,8 @@ import static org.assertj.core.api.Assertions.*;
 
 class AiCriteriaValidatorTest {
     private final ObjectMapper json = new ObjectMapper();
-    private final AiCriteriaValidator validator = new AiCriteriaValidator();
+    private final AiCriteriaValidator validator =
+            new AiCriteriaValidator(new AiToolRegistry(new KolSearchTool()));
     private final List<CategoryOption> catalog = List.of(new CategoryOption("beauty", "Làm đẹp"));
 
     @Test
@@ -56,6 +59,23 @@ class AiCriteriaValidatorTest {
     }
 
     @Test
+    void onlyRegisteredSearchToolIsExecutableAndOnlyWithoutOpenClarifications() throws Exception {
+        var applied = validator.apply(State.empty(), new Plan(Intent.SEARCH,
+                json.readValue("{\"set\":{\"required.city\":\"Hà Nội\"}}", Delta.class), List.of(),
+                new ToolCall(KolSearchTool.NAME, json.readValue("{\"limit\":50}", com.fasterxml.jackson.databind.JsonNode.class))),
+                catalog);
+        assertThat(applied.search().limit()).isEqualTo(20);
+        assertThatThrownBy(() -> validator.apply(State.empty(), new Plan(Intent.SEARCH, null, List.of("CATEGORY"),
+                new ToolCall(KolSearchTool.NAME, null)), catalog))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.getErrorCode()).isEqualTo("AI_SERVICE_BAD_RESPONSE"));
+        assertThatThrownBy(() -> validator.apply(State.empty(), new Plan(Intent.SEARCH, null, List.of(),
+                new ToolCall(KolSearchTool.NAME, json.readValue("{\"kolId\":7}", com.fasterxml.jackson.databind.JsonNode.class))),
+                catalog)).isInstanceOfSatisfying(BusinessException.class,
+                e -> assertThat(e.getErrorCode()).isEqualTo("AI_SERVICE_BAD_RESPONSE"));
+    }
+
+    @Test
     void publicProjectionKeepsFollowerPrecisionAndInventedCategoryRequiresClarification() throws Exception {
         State state = apply(State.empty(), """
                 {"set":{"required.categorySlug":"not-in-catalog","required.minFollowers":9007199254740993}}
@@ -66,6 +86,7 @@ class AiCriteriaValidatorTest {
     }
 
     private State apply(State prior, String delta, List<String> slots) throws Exception {
-        return validator.apply(prior, new Plan(Intent.SEARCH, json.readValue(delta, Delta.class), slots, null), catalog);
+        return validator.apply(prior, new Plan(Intent.SEARCH, json.readValue(delta, Delta.class), slots, null), catalog)
+                .state();
     }
 }

@@ -4,7 +4,9 @@ import kolbooking.datn.ai.client.AiPlannerClient;
 import kolbooking.datn.ai.dto.AiChatRequest;
 import kolbooking.datn.ai.dto.AiChatResponse;
 import kolbooking.datn.ai.dto.AiHealthResponse;
+import kolbooking.datn.ai.dto.AiKolMatch;
 import kolbooking.datn.ai.dto.AiPlanning.*;
+import kolbooking.datn.ai.dto.KolRecommendationItem;
 import kolbooking.datn.ai.dto.KolSearchCriteria;
 import kolbooking.datn.common.exception.BusinessException;
 import kolbooking.datn.common.repository.CategoryRepository;
@@ -30,6 +32,8 @@ public class AiAssistantService {
     private final AiConversationService conversations;
     private final AiPlannerClient planner;
     private final AiCriteriaValidator validator;
+    private final AiCriteriaResolver resolver;
+    private final AiKolSearchService search;
     private final CategoryRepository categories;
     private final boolean structuredFallback;
     private final Semaphore slots;
@@ -37,12 +41,15 @@ public class AiAssistantService {
     private final ConcurrentHashMap.KeySetView<Long, Boolean> activeUsers = ConcurrentHashMap.newKeySet();
 
     public AiAssistantService(AiConversationService conversations, AiPlannerClient planner, AiCriteriaValidator validator,
-            CategoryRepository categories, @Value("${app.ai-assistant.structured-fallback-enabled:false}") boolean structuredFallback,
+            AiCriteriaResolver resolver, AiKolSearchService search, CategoryRepository categories,
+            @Value("${app.ai-assistant.structured-fallback-enabled:false}") boolean structuredFallback,
             @Value("${app.ai-assistant.max-concurrent:8}") int maxConcurrent) {
         if (maxConcurrent < 1) throw new IllegalArgumentException("Assistant concurrency limit must be positive");
         this.conversations = conversations;
         this.planner = planner;
         this.validator = validator;
+        this.resolver = resolver;
+        this.search = search;
         this.categories = categories;
         this.structuredFallback = structuredFallback;
         this.slots = new Semaphore(maxConcurrent);
@@ -63,22 +70,55 @@ public class AiAssistantService {
             if (!ownerAcquired || !(slotAcquired = slots.tryAcquire())) throw rateLimited();
             List<CategoryOption> catalog = categories.findAll(PageRequest.of(0, 500, Sort.by("slug"))).getContent().stream()
                     .map(category -> new CategoryOption(category.getSlug(), category.getName())).toList();
-            Plan plan = planner.plan(new Request(2, UUID.randomUUID(), "vi-VN",
-                    CONTACT.matcher(request.message()).replaceAll("[ẩn liên hệ]"), turn.state(), catalog));
-            State updated = validator.apply(turn.state(), plan, catalog);
+            Plan plan = plan(turn, request, catalog);
+            boolean fellBack = plan == null;
+            AiCriteriaValidator.Applied applied = plan == null ? null : validator.apply(turn.state(), plan, catalog);
+            State updated = applied == null ? turn.state() : applied.state();
             Instant expires = conversations.complete(turn, updated);
             complete = true;
-            List<String> questions = plan.intent() == Intent.OUT_OF_SCOPE ? List.of() : validator.questions(updated);
-            String type = questions.isEmpty() ? plan.intent().name() : Intent.CLARIFY.name();
-            String reply = !questions.isEmpty() ? "Mình cần làm rõ một vài tiêu chí."
-                    : plan.intent() == Intent.OUT_OF_SCOPE ? "Mình có thể giúp bạn xác định tiêu chí tìm KOL."
-                    : "Mình đã ghi nhận tiêu chí. Phiên bản này chưa truy vấn danh sách KOL.";
-            return new AiChatResponse(turn.id().toString(), reply, type, toLegacy(updated), List.of(),
-                    !questions.isEmpty(), questions, expires, version == 2 ? new Result(type, PublicState.from(updated), structuredFallback) : null);
+
+            boolean outOfScope = plan != null && plan.intent() == Intent.OUT_OF_SCOPE;
+            List<String> questions = fellBack || outOfScope ? List.of() : validator.questions(updated);
+            boolean searchable = questions.isEmpty() && !outOfScope
+                    && (fellBack || applied.search() != null
+                    || plan.intent() == Intent.SEARCH);
+            int limit = applied != null && applied.search() != null
+                    ? applied.search().limit() : AiKolSearchService.DEFAULT_LIMIT;
+            AiKolSearchService.Result found = searchable
+                    ? search.search(resolver.fromState(updated), limit)
+                    : new AiKolSearchService.Result(List.of(), false, null);
+            String type = !questions.isEmpty() ? Intent.CLARIFY.name()
+                    : outOfScope ? Intent.OUT_OF_SCOPE.name()
+                    : searchable ? Intent.SEARCH.name()
+                    : plan.intent().name();
+            String reply = reply(questions, outOfScope, searchable, fellBack, found.matches().size());
+            List<KolRecommendationItem> recommendations = found.matches().stream()
+                    .map(AiAssistantService::toLegacy).toList();
+            return new AiChatResponse(turn.id().toString(), reply, type, toLegacy(updated), recommendations,
+                    !questions.isEmpty(), questions, expires,
+                    version == 2 ? new Result(type, PublicState.from(updated), structuredFallback,
+                            found.matches(), found.hasMore(), found.rankingScope()) : null);
         } finally {
             if (slotAcquired) slots.release();
             if (ownerAcquired) activeUsers.remove(owner);
             if (!complete) conversations.abandon(turn);
+        }
+    }
+
+    /**
+     * Returns the parsed plan, or null when the planner is down and the saved criteria can still be
+     * searched through the same engine (structured fallback). Outages only; a malformed response is
+     * a contract failure and is never papered over.
+     */
+    private Plan plan(AiConversationService.Turn turn, AiChatRequest request, List<CategoryOption> catalog) {
+        try {
+            Plan plan = planner.plan(new Request(2, UUID.randomUUID(), "vi-VN",
+                    CONTACT.matcher(request.message()).replaceAll("[ẩn liên hệ]"), turn.state(), catalog));
+            return plan;
+        } catch (BusinessException outage) {
+            if (!structuredFallback || !isOutage(outage)) throw outage;
+            if (resolver.fromState(turn.state()).isEmpty()) throw outage;
+            return null;
         }
     }
 
@@ -87,8 +127,35 @@ public class AiAssistantService {
     @org.springframework.scheduling.annotation.Scheduled(fixedDelay = 60_000)
     void purgeRateWindows() { quota.purge(); }
 
+    private static boolean isOutage(BusinessException ex) {
+        return "AI_SERVICE_UNAVAILABLE".equals(ex.getErrorCode()) || "AI_SERVICE_TIMEOUT".equals(ex.getErrorCode());
+    }
+
+    private static String reply(List<String> questions, boolean outOfScope, boolean searchable,
+                                boolean fellBack, int matches) {
+        String prefix = fellBack ? "Trợ lý AI đang gián đoạn, kết quả theo tiêu chí đã lưu. " : "";
+        if (!questions.isEmpty()) return prefix + "Mình cần làm rõ một vài tiêu chí.";
+        if (outOfScope) return "Mình có thể giúp bạn xác định tiêu chí tìm KOL.";
+        if (!searchable) return prefix + "Mình đã ghi nhận tiêu chí. Phiên bản này chưa truy vấn danh sách KOL.";
+        if (matches == 0) return prefix + "Chưa có KOL nào khớp toàn bộ tiêu chí hiện tại.";
+        return prefix + "Mình tìm thấy " + matches + " KOL phù hợp.";
+    }
+
     private static BusinessException rateLimited() {
         return new BusinessException("AI đang bận. Vui lòng thử lại sau.", "AI_RATE_LIMITED", HttpStatus.TOO_MANY_REQUESTS);
+    }
+
+    /**
+     * Legacy shape pinned by the frontend fixture: kolId, displayName and a numeric matchScore are
+     * mandatory or the item is dropped. Phase 2 has no ranker, so matchScore carries the number of
+     * matched evidence rows (channel and package), never an invented relevance score.
+     */
+    private static KolRecommendationItem toLegacy(AiKolMatch match) {
+        int evidence = (match.matchedChannel() == null ? 0 : 1) + (match.matchedPackage() == null ? 0 : 1);
+        return new KolRecommendationItem(
+                match.kolId(), match.slug(), match.displayName(), match.avatarUrl(), match.categories(),
+                match.platforms(), legacyInt(match.priceFrom()), match.rating(), legacyInt(match.completedBookingCount()),
+                evidence, match.reason());
     }
 
     private static KolSearchCriteria toLegacy(State state) {

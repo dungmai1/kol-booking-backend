@@ -2,6 +2,8 @@ package kolbooking.datn.ai.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import kolbooking.datn.ai.dto.AiPlanning.*;
+import kolbooking.datn.ai.tool.AiToolRegistry;
+import kolbooking.datn.ai.tool.KolSearchTool;
 import kolbooking.datn.common.exception.BusinessException;
 import kolbooking.datn.kol.domain.Gender;
 import kolbooking.datn.kol.domain.Platform;
@@ -23,7 +25,7 @@ import java.util.stream.Collectors;
 public class AiCriteriaValidator {
     private static final Set<String> FIELDS = Set.of("categorySlug", "platforms", "minFollowers", "maxFollowers",
             "minBudgetVnd", "maxBudgetVnd", "city", "country", "gender", "serviceType", "goal");
-    private static final Set<String> GOALS = Set.of("AWARENESS", "ENGAGEMENT", "CONSIDERATION", "CONVERSION", "OTHER");
+    static final Set<String> GOALS = Set.of("AWARENESS", "ENGAGEMENT", "CONSIDERATION", "CONVERSION", "OTHER");
     private static final Map<String, String> QUESTIONS = Map.ofEntries(
             Map.entry("CATEGORY", "Bạn muốn tìm KOL thuộc danh mục nào?"),
             Map.entry("PLATFORM", "Bạn muốn tìm KOL trên nền tảng nào?"),
@@ -40,9 +42,18 @@ public class AiCriteriaValidator {
     private enum Group { REQUIRED, PREFERRED }
     private record Path(Group group, String field) {}
 
-    public State apply(State prior, Plan plan, List<CategoryOption> catalog) {
-        // No tools are enabled in Phase 1. A proposal cannot authorize execution.
-        if (plan == null || plan.intent() == null || plan.toolCall() != null) throw badResponse();
+    private final AiToolRegistry tools;
+
+    public AiCriteriaValidator(AiToolRegistry tools) {
+        this.tools = tools;
+    }
+
+    /** A validated state update plus the typed tool invocation the planner asked for, if any. */
+    public record Applied(State state, KolSearchTool.Args search) {}
+
+    public Applied apply(State prior, Plan plan, List<CategoryOption> catalog) {
+        if (plan == null || plan.intent() == null) throw badResponse();
+        AiToolRegistry.Invocation invocation = plan.toolCall() == null ? null : tools.validate(plan.toolCall());
         LinkedHashSet<String> slots = new LinkedHashSet<>();
         if (plan.clarificationSlots() != null) {
             for (String slot : plan.clarificationSlots()) {
@@ -50,7 +61,10 @@ public class AiCriteriaValidator {
             }
         }
         if (plan.intent() == Intent.CLARIFY && slots.isEmpty()) slots.add("REQUIREMENTS");
-        if (plan.intent() == Intent.OUT_OF_SCOPE) return prior;
+        if (plan.intent() == Intent.OUT_OF_SCOPE) {
+            if (invocation != null) throw badResponse();
+            return new Applied(prior, null);
+        }
         Set<String> slugs = catalog.stream().map(CategoryOption::slug).collect(Collectors.toUnmodifiableSet());
         Map<String, Object> required = unpack(prior.required());
         Map<String, Object> preferred = unpack(prior.preferred());
@@ -85,7 +99,11 @@ public class AiCriteriaValidator {
         if (plan.intent() == Intent.SEARCH && slots.isEmpty() && required.isEmpty() && preferred.isEmpty()) {
             slots.add("REQUIREMENTS");
         }
-        return new State(pack(required), pack(preferred), List.copyOf(slots), prior.selectedIds(), prior.brief());
+        // A tool call means "execute now": it may not arrive together with open clarifications or
+        // under a non-search intent, because then its result could not be shown honestly.
+        if (invocation != null && (plan.intent() != Intent.SEARCH || !slots.isEmpty())) throw badResponse();
+        return new Applied(new State(pack(required), pack(preferred), List.copyOf(slots), prior.selectedIds(),
+                prior.brief()), invocation == null ? null : invocation.search());
     }
 
     public List<String> questions(State state) {
