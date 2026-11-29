@@ -8,5 +8,7 @@ public record AiChatRequest(
 
         @NotBlank
         @Size(max = 4000)
-        String message
+        String message,
+
+        Integer schemaVersion
 ) {}

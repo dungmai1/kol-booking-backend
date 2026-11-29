@@ -2,6 +2,7 @@ package kolbooking.datn.common.exception;
 
 import kolbooking.datn.common.dto.ApiResponse;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
@@ -23,8 +24,9 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(BusinessException.class)
     public ResponseEntity<ApiResponse<Void>> handleBusiness(BusinessException ex) {
-        return ResponseEntity.status(ex.getStatus())
-                .body(ApiResponse.error(ex.getMessage(), ex.getErrorCode()));
+        var response = ResponseEntity.status(ex.getStatus());
+        if ("AI_RATE_LIMITED".equals(ex.getErrorCode())) response.header(HttpHeaders.RETRY_AFTER, "60");
+        return response.body(ApiResponse.error(ex.getMessage(), ex.getErrorCode()));
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
