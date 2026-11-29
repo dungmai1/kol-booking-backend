@@ -10,6 +10,7 @@ import kolbooking.datn.kol.domain.Platform;
 import kolbooking.datn.kol.domain.PricingPackageType;
 import kolbooking.datn.kol.domain.KolProfile;
 import kolbooking.datn.kol.dto.KolAiCriteria;
+import kolbooking.datn.kol.dto.KolAiQuery;
 import kolbooking.datn.kol.dto.KolSearchFilter;
 import kolbooking.datn.kol.repository.KolAiReadRepository;
 import kolbooking.datn.kol.repository.KolProfileRepository;
@@ -54,14 +55,16 @@ class AiSearchPostgresTest {
         kol("ACTIVE", "PENDING_REVIEW", city, "TIKTOK", 200_000L);
         long inactive = kol("INACTIVE", "APPROVED", city, "TIKTOK", 200_000L);
 
-        var result = search.search(criteriaCity(city), 10);
+        var result = search.search(KolAiQuery.of(criteriaCity(city)), 10);
         assertThat(result.matches()).extracting(m -> m.kolId()).containsExactly(active);
         assertThat(result.matches().get(0).matchedChannel().platform()).isEqualTo("tiktok");
-        assertThat(result.matches().get(0).matchScore()).isNull();
+        assertThat(result.matches().get(0).matchScore()).isEqualTo(100);
+        assertThat(result.matches().get(0).coverage()).isEqualTo(1.0);
+        assertThat(result.matches().get(0).explanation().scoreVersion()).isEqualTo("v1");
 
         db.sql("UPDATE app_user SET status = 'INACTIVE' WHERE id = (SELECT user_id FROM kol_profile WHERE id = ?)")
                 .param(active).update();
-        assertThat(readRepository.load(List.of(active, inactive), criteriaCity(city))).isEmpty();
+        assertThat(readRepository.load(List.of(active, inactive))).isEmpty();
     }
 
     @Test
@@ -73,8 +76,8 @@ class AiSearchPostgresTest {
         long mixed = kol("ACTIVE", "APPROVED", city, "TIKTOK", 500_000L);
         channel(mixed, "YOUTUBE", 5_000L);
 
-        var result = search.search(new KolAiCriteria(null, Set.of(Platform.TIKTOK), 100_000L, null,
-                null, null, city, null, null, null), 10);
+        var result = search.search(KolAiQuery.of(new KolAiCriteria(null, Set.of(Platform.TIKTOK), 100_000L, null,
+                null, null, city, null, null, null)), 10);
 
         assertThat(result.matches()).extracting(m -> m.kolId()).containsExactlyInAnyOrder(tiktok, mixed);
         assertThat(result.matches()).allSatisfy(match -> {
@@ -107,8 +110,8 @@ class AiSearchPostgresTest {
         long affordableVideo = kol("ACTIVE", "APPROVED", city, "TIKTOK", 100_000L);
         pricing(affordableVideo, "VIDEO", "8000000");
 
-        var result = search.search(new KolAiCriteria(null, Set.of(), null, null, null,
-                new BigDecimal("10000000"), city, null, null, PricingPackageType.VIDEO), 10);
+        var result = search.search(KolAiQuery.of(new KolAiCriteria(null, Set.of(), null, null, null,
+                new BigDecimal("10000000"), city, null, null, PricingPackageType.VIDEO)), 10);
 
         assertThat(result.matches()).extracting(m -> m.kolId()).containsExactly(affordableVideo);
         assertThat(result.matches().get(0).matchedPackage().type()).isEqualTo("VIDEO");
@@ -120,8 +123,8 @@ class AiSearchPostgresTest {
         String city = uniqueCity();
         kol("ACTIVE", "APPROVED", city, "TIKTOK", 5_000L);
 
-        var result = search.search(new KolAiCriteria(null, Set.of(Platform.TIKTOK), 500_000L, null,
-                null, null, city, null, Gender.FEMALE, null), 10);
+        var result = search.search(KolAiQuery.of(new KolAiCriteria(null, Set.of(Platform.TIKTOK), 500_000L, null,
+                null, null, city, null, Gender.FEMALE, null)), 10);
 
         assertThat(result.matches()).isEmpty();
         assertThat(result.hasMore()).isFalse();
@@ -134,19 +137,19 @@ class AiSearchPostgresTest {
             kol("ACTIVE", "APPROVED", city, "TIKTOK", 100_000L);
         }
 
-        var byDefault = search.search(criteriaCity(city), 0);
+        var byDefault = search.search(KolAiQuery.of(criteriaCity(city)), 0);
         assertThat(byDefault.matches()).hasSize(10);
         assertThat(byDefault.hasMore()).isTrue();
-        assertThat(byDefault.rankingScope()).isEqualTo(AiKolSearchService.RANKING_SCOPE_MATCH_ONLY);
+        assertThat(byDefault.rankingScope()).isEqualTo(AiKolSearchService.RANKING_SCOPE_SCORE_V1);
 
-        var small = search.search(criteriaCity(city), 5);
+        var small = search.search(KolAiQuery.of(criteriaCity(city)), 5);
         assertThat(small.matches()).hasSize(5);
 
-        var capped = search.search(criteriaCity(city), 50);
+        var capped = search.search(KolAiQuery.of(criteriaCity(city)), 50);
         assertThat(capped.matches()).hasSize(20);
         assertThat(capped.hasMore()).isTrue();
 
-        var again = search.search(criteriaCity(city), 0);
+        var again = search.search(KolAiQuery.of(criteriaCity(city)), 0);
         assertThat(again.matches()).extracting(m -> m.kolId())
                 .containsExactlyElementsOf(byDefault.matches().stream().map(m -> m.kolId()).toList());
     }
@@ -170,7 +173,10 @@ class AiSearchPostgresTest {
         assertThat(response.criteria().platforms()).containsExactly("TIKTOK");
         assertThat(response.criteria().minFollowers()).isEqualTo("100000");
         assertThat(response.criteria().goal()).isEqualTo("AWARENESS");
-        assertThat(response.rankingScope()).isEqualTo("MATCH_ONLY");
+        assertThat(response.rankingScope()).isEqualTo("SCORE_V1");
+        assertThat(response.matches().get(0).matchScore()).isEqualTo(100);
+        assertThat(response.matches().get(0).coverage()).isEqualTo(1.0);
+        assertThat(response.matches().get(0).explanation().scoreVersion()).isEqualTo("v1");
     }
 
     @Test
@@ -191,6 +197,121 @@ class AiSearchPostgresTest {
         assertInvalid("{\"minBudgetVnd\":-1000}");
         assertInvalid("{\"minBudgetVnd\":100,\"maxBudgetVnd\":10}");
         assertInvalid("{\"categorySlug\":\"not-a-category\"}");
+        assertInvalid("{\"preferred\":{\"brandId\":1}}");
+        assertInvalid("{\"preferred\":{\"limit\":5}}");
+        assertInvalid("{\"preferred\":{\"serviceType\":\"PODCAST\"}}");
+        assertInvalid("{\"preferred\":{\"minBudgetVnd\":100,\"maxBudgetVnd\":10}}");
+        assertInvalid("{\"preferred\":\"not-an-object\"}");
+    }
+
+    @Test
+    void optionalPreferredBlockAddsScoringWithoutFilteringTheResults() {
+        String city = uniqueCity();
+        long inBudget = kol("ACTIVE", "APPROVED", city, "TIKTOK", 200_000L);
+        pricing(inBudget, "POST", "5000000");
+        long overBudget = kol("ACTIVE", "APPROVED", city, "TIKTOK", 200_000L);
+        pricing(overBudget, "POST", "12000000");
+        signIn(brand("APPROVED"));
+
+        AiSearchResponse response = endpoint.search(body("""
+                {"city":"%s","platforms":["tiktok"],"minFollowers":100000,"limit":10,
+                 "preferred":{"maxBudgetVnd":8000000}}
+                """.formatted(city)));
+
+        assertThat(response.matches()).extracting(match -> match.kolId()).containsExactly(inBudget, overBudget);
+        assertThat(response.matches().get(0).matchScore()).isEqualTo(100);
+        assertThat(response.matches().get(0).explanation().reasonCodes()).contains("BUDGET_IN_RANGE");
+        assertThat(response.matches().get(1).matchScore()).isEqualTo(22);
+        assertThat(response.matches().get(1).explanation().reasonCodes()).contains("BUDGET_OUT_OF_RANGE");
+    }
+
+    @Test
+    void preferredCriteriaScoreInsteadOfFilteringResults() {
+        String city = uniqueCity();
+        long matching = kol("ACTIVE", "APPROVED", city, "TIKTOK", 200_000L);
+        pricing(matching, "POST", "5000000");
+        long overBudget = kol("ACTIVE", "APPROVED", city, "TIKTOK", 200_000L);
+        pricing(overBudget, "POST", "12000000");
+
+        KolAiQuery query = new KolAiQuery(
+                new KolAiCriteria(null, Set.of(Platform.TIKTOK), 100_000L, null, null, null, city, null, null, null),
+                new KolAiCriteria(null, Set.of(), null, null, null, new BigDecimal("8000000"), null, null, null, null),
+                null);
+        var result = search.search(query, 10);
+
+        assertThat(result.matches()).extracting(match -> match.kolId()).containsExactly(matching, overBudget);
+        assertThat(result.matches().get(0).matchScore()).isEqualTo(100);
+        assertThat(result.matches().get(0).explanation().reasonCodes()).contains("BUDGET_IN_RANGE");
+        assertThat(result.matches().get(1).matchScore()).isEqualTo(22);
+        assertThat(result.matches().get(1).explanation().reasonCodes()).contains("BUDGET_OUT_OF_RANGE");
+        assertThat(result.matches().get(1).coverage()).isEqualTo(1.0);
+    }
+
+    @Test
+    void budgetScoreNeedsOneOfferToSatisfyRangeAndServiceType() {
+        String city = uniqueCity();
+        long kolId = kol("ACTIVE", "APPROVED", city, "TIKTOK", 200_000L);
+        pricing(kolId, "POST", "5000000");
+        pricing(kolId, "VIDEO", "20000000");
+
+        KolAiQuery query = new KolAiQuery(
+                new KolAiCriteria(null, Set.of(Platform.TIKTOK), null, null, null, null, city, null, null, null),
+                new KolAiCriteria(null, Set.of(), null, null, null, new BigDecimal("8000000"), null, null, null,
+                        PricingPackageType.VIDEO),
+                null);
+        var match = search.search(query, 10).matches().get(0);
+
+        assertThat(match.explanation().reasonCodes())
+                .contains("BUDGET_OUT_OF_RANGE")
+                .doesNotContain("BUDGET_IN_RANGE");
+        assertThat(match.matchScore()).isEqualTo(0);
+        assertThat(match.reason()).doesNotContain("VND trong ngân sách");
+        assertThat(match.matchedPackage().price()).isEqualByComparingTo("5000000");
+    }
+
+    @Test
+    void missingDataIsUnknownAndNeverScoredAsZero() {
+        String city = uniqueCity();
+        kol("ACTIVE", "APPROVED", city, "TIKTOK", 200_000L);
+
+        KolAiQuery query = new KolAiQuery(
+                new KolAiCriteria(null, Set.of(), null, null, null, null, city, null, null, null),
+                new KolAiCriteria("beauty", Set.of(), null, null, null, null, null, null, null, null),
+                null);
+        var match = search.search(query, 10).matches().get(0);
+
+        assertThat(match.matchScore()).isNull();
+        assertThat(match.coverage()).isEqualTo(0.0);
+        assertThat(match.explanation().missingSignals()).contains("CATEGORIES");
+        assertThat(match.explanation().reasonCodes())
+                .contains("SCORE_UNAVAILABLE")
+                .doesNotContain("CATEGORY_MATCH");
+        assertThat(match.reason()).isNotBlank();
+    }
+
+    @Test
+    void identicalInputsProduceIdenticalScoresTiesAndOrder() {
+        String city = uniqueCity();
+        long first = kol("ACTIVE", "APPROVED", city, "TIKTOK", 150_000L);
+        pricing(first, "POST", "6000000");
+        long second = kol("ACTIVE", "APPROVED", city, "TIKTOK", 150_000L);
+        pricing(second, "POST", "6000000");
+
+        KolAiQuery query = new KolAiQuery(
+                new KolAiCriteria(null, Set.of(Platform.TIKTOK), 100_000L, null, null, null, city, null, null, null),
+                new KolAiCriteria(null, Set.of(), null, null, null, new BigDecimal("8000000"), null, null, null, null),
+                null);
+        var once = search.search(query, 10);
+        var twice = search.search(query, 10);
+
+        assertThat(once.matches()).extracting(match -> match.kolId()).containsExactly(first, second);
+        assertThat(twice.matches()).extracting(match -> match.kolId()).containsExactly(first, second);
+        assertThat(once.matches()).allSatisfy(match -> {
+            assertThat(match.matchScore()).isEqualTo(100);
+            assertThat(match.explanation().tied()).isTrue();
+        });
+        assertThat(twice.matches().stream().map(match -> match.reason()).toList())
+                .containsExactlyElementsOf(once.matches().stream().map(match -> match.reason()).toList());
     }
 
     private void assertInvalid(String body) {

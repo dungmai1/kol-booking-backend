@@ -52,7 +52,8 @@ class AiChatSearchPostgresTest {
 
         when(planner.plan(any())).thenReturn(new Plan(Intent.SEARCH,
                 new Delta(Map.of("required.city", json.getNodeFactory().textNode(city),
-                        "required.platforms", json.readTree("[\"TIKTOK\"]")), List.of()),
+                        "required.platforms", json.readTree("[\"TIKTOK\"]"),
+                        "preferred.maxBudgetVnd", json.getNodeFactory().textNode("8000000")), List.of()),
                 List.of(), new ToolCall("search_kols", json.readTree("{\"limit\":5}"))));
 
         AiChatResponse response = assistant.chat(new AiChatRequest(null, "Tìm KOL TikTok ở " + city, 2));
@@ -61,18 +62,23 @@ class AiChatSearchPostgresTest {
         assertThat(response.recommendations()).hasSize(1);
         assertThat(response.recommendations().get(0).kolId()).isEqualTo(kolId);
         assertThat(response.recommendations().get(0).displayName()).isNotBlank();
-        assertThat(response.recommendations().get(0).matchScore()).isNotNull();
-        assertThat(response.recommendations().get(0).reason()).isNotNull();
+        assertThat(response.recommendations().get(0).matchScore()).isEqualTo(100);
+        assertThat(response.recommendations().get(0).reason()).isNotBlank();
         assertThat(response.result().matches()).hasSize(1);
-        assertThat(response.result().matches().get(0).matchScore()).isNull();
+        assertThat(response.result().matches().get(0).matchScore()).isEqualTo(100);
+        assertThat(response.result().matches().get(0).coverage()).isEqualTo(1.0);
         assertThat(response.result().matches().get(0).matchedChannel().platform()).isEqualTo("tiktok");
+        assertThat(response.result().matches().get(0).explanation().scoreVersion()).isEqualTo("v1");
+        assertThat(response.result().matches().get(0).explanation().reasonCodes()).contains("BUDGET_IN_RANGE");
         assertThat(response.result().hasMore()).isFalse();
+        assertThat(response.result().rankingScope()).isEqualTo("SCORE_V1");
 
         JsonNode legacy = json.valueToTree(response).get("recommendations").get(0);
         assertThat(legacy.hasNonNull("kolId")).isTrue();
         assertThat(legacy.hasNonNull("displayName")).isTrue();
         assertThat(legacy.hasNonNull("matchScore")).isTrue();
         assertThat(legacy.get("reason").isTextual()).isTrue();
+        assertThat(response.recommendations().get(0).reasonCodes()).contains("BUDGET_IN_RANGE");
     }
 
     @Test
@@ -95,6 +101,11 @@ class AiChatSearchPostgresTest {
         assertThat(fallback.result().structuredFallbackAvailable()).isTrue();
         assertThat(fallback.result().matches()).extracting(match -> match.kolId()).containsExactly(kolId);
         assertThat(fallback.recommendations()).extracting(item -> item.kolId()).containsExactly(kolId);
+        assertThat(fallback.result().matches().get(0).matchScore()).isNull();
+        assertThat(fallback.result().matches().get(0).explanation().reasonCodes()).contains("SCORE_UNAVAILABLE");
+        assertThat(fallback.result().matches().get(0).explanation().reason()).contains("Chưa đủ tiêu chí");
+        assertThat(fallback.recommendations().get(0).matchScore()).isZero();
+        assertThat(fallback.recommendations().get(0).reasonCodes()).contains("SCORE_UNAVAILABLE");
         verify(planner, times(2)).plan(any());
     }
 
@@ -124,6 +135,10 @@ class AiChatSearchPostgresTest {
         db.sql("""
                 INSERT INTO kol_social_channel(kol_profile_id, platform, url, follower_count)
                 VALUES (?, 'TIKTOK', 'https://example.invalid/phase2', 200000)
+                """).param(kolId).update();
+        db.sql("""
+                INSERT INTO kol_pricing_package(kol_profile_id, type, platform, price)
+                VALUES (?, 'POST', 'TIKTOK', 5000000)
                 """).param(kolId).update();
         return kolId;
     }

@@ -13,5 +13,6 @@ public record KolRecommendationItem(
         Double rating,
         Integer completedBookingCount,
         Integer matchScore,
-        String reason
+        String reason,
+        List<String> reasonCodes
 ) {}

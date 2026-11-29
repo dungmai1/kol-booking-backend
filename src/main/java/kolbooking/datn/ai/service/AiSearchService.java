@@ -11,7 +11,7 @@ import kolbooking.datn.brand.repository.BrandProfileRepository;
 import kolbooking.datn.common.exception.BusinessException;
 import kolbooking.datn.common.exception.ErrorCode;
 import kolbooking.datn.common.util.SecurityUtils;
-import kolbooking.datn.kol.dto.KolAiCriteria;
+import kolbooking.datn.kol.dto.KolAiQuery;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -23,7 +23,9 @@ import java.util.Set;
 public class AiSearchService {
     /** Canonical field allowlist: any other key in the request body is rejected. */
     private static final Set<String> FIELDS = Set.of("categorySlug", "platforms", "minFollowers", "maxFollowers",
-            "minBudgetVnd", "maxBudgetVnd", "city", "country", "gender", "serviceType", "goal", "limit");
+            "minBudgetVnd", "maxBudgetVnd", "city", "country", "gender", "serviceType", "goal", "limit", "preferred");
+    private static final Set<String> PREFERRED_FIELDS = Set.of("categorySlug", "platforms", "minFollowers",
+            "maxFollowers", "minBudgetVnd", "maxBudgetVnd", "city", "country", "gender", "serviceType");
 
     private final AiCriteriaResolver resolver;
     private final AiKolSearchService search;
@@ -33,11 +35,10 @@ public class AiSearchService {
     public AiSearchResponse search(JsonNode body) {
         requireApprovedOwnedBrand(SecurityUtils.currentUserId());
         AiSearchRequest request = parse(body);
-        AiCriteriaResolver.Resolved resolved = resolver.resolve(request);
-        KolAiCriteria criteria = resolved.criteria();
-        AiKolSearchService.Result result = search.search(criteria,
+        KolAiQuery query = resolver.resolve(request);
+        AiKolSearchService.Result result = search.search(query,
                 request.limit() == null ? AiKolSearchService.DEFAULT_LIMIT : request.limit());
-        return new AiSearchResponse(resolver.toPublic(criteria, resolved.goal()), result.matches(),
+        return new AiSearchResponse(resolver.toPublic(query), result.matches(),
                 result.hasMore(), result.rankingScope());
     }
 
@@ -53,6 +54,13 @@ public class AiSearchService {
         body.fieldNames().forEachRemaining(field -> {
             if (!FIELDS.contains(field)) throw invalid();
         });
+        JsonNode preferred = body.get("preferred");
+        if (preferred != null && !preferred.isNull()) {
+            if (!preferred.isObject()) throw invalid();
+            preferred.fieldNames().forEachRemaining(field -> {
+                if (!PREFERRED_FIELDS.contains(field)) throw invalid();
+            });
+        }
         try {
             return json.treeToValue(body, AiSearchRequest.class);
         } catch (JsonProcessingException ex) {

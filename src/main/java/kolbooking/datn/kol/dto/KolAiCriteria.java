@@ -39,4 +39,8 @@ public record KolAiCriteria(
         return categorySlug == null && !hasChannelConstraint() && !hasPackageConstraint()
                 && city == null && country == null && gender == null;
     }
+
+    public static KolAiCriteria empty() {
+        return new KolAiCriteria(null, Set.of(), null, null, null, null, null, null, null, null);
+    }
 }

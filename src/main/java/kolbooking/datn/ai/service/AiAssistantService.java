@@ -147,15 +147,17 @@ public class AiAssistantService {
 
     /**
      * Legacy shape pinned by the frontend fixture: kolId, displayName and a numeric matchScore are
-     * mandatory or the item is dropped. Phase 2 has no ranker, so matchScore carries the number of
-     * matched evidence rows (channel and package), never an invented relevance score.
+     * mandatory or the item is dropped. The score is the Phase 3 criteria-fit score (0-100); when
+     * the ranker has no criteria to score it is 0 here (frontend renders it as unavailable) while
+     * v2 keeps the honest null.
      */
     private static KolRecommendationItem toLegacy(AiKolMatch match) {
-        int evidence = (match.matchedChannel() == null ? 0 : 1) + (match.matchedPackage() == null ? 0 : 1);
+        Integer score = match.matchScore() == null ? 0 : match.matchScore();
         return new KolRecommendationItem(
                 match.kolId(), match.slug(), match.displayName(), match.avatarUrl(), match.categories(),
-                match.platforms(), legacyInt(match.priceFrom()), match.rating(), legacyInt(match.completedBookingCount()),
-                evidence, match.reason());
+                match.platforms(), legacyInt(match.priceFrom()), match.rating(),
+                legacyInt(match.completedBookingCount()), score, match.reason(),
+                match.explanation() == null ? List.of() : match.explanation().reasonCodes());
     }
 
     private static KolSearchCriteria toLegacy(State state) {

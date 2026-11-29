@@ -4,8 +4,9 @@ import java.math.BigDecimal;
 import java.util.List;
 
 /**
- * One AI search match. The evidence rows are the concrete channel and package rows that satisfied
- * the criteria; {@code matchScore} stays null until the Phase 3 ranker exists.
+ * One AI search match. The evidence rows are the concrete channel and package rows selected for
+ * this match; {@code matchScore} is the deterministic criteria-fit score (0-100) and is null when
+ * no scorable signal has data.
  */
 public record AiKolMatch(
         Long kolId,
@@ -20,7 +21,9 @@ public record AiKolMatch(
         Integer matchScore,
         String reason,
         MatchedChannel matchedChannel,
-        MatchedPackage matchedPackage
+        MatchedPackage matchedPackage,
+        Double coverage,
+        RecommendationExplanation explanation
 ) {
     public record MatchedChannel(Long channelId, String platform, String profileUrl, long followers,
                                  Double engagementRate, boolean verified) {}

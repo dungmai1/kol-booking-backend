@@ -1,6 +1,5 @@
 package kolbooking.datn.kol.repository;
 
-import kolbooking.datn.kol.dto.KolAiCriteria;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -13,9 +12,9 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Read projection for the AI dispatcher. It returns the concrete channel and package rows that
- * satisfied the criteria instead of the denormalized profile aggregates, and re-checks
- * eligibility (APPROVED profile, ACTIVE owner) at dereference time.
+ * Read projection for the AI dispatcher. Profiles are dereferenced with the eligibility re-check
+ * (APPROVED profile, ACTIVE owner), and every concrete channel/package row is returned so the
+ * ranker can pick evidence from real rows instead of profile aggregates.
  */
 @Repository
 @RequiredArgsConstructor
@@ -28,75 +27,22 @@ public class KolAiReadRepository {
     public record PackageRow(Long id, String type, String platform, BigDecimal price) {}
 
     public record Row(Long kolId, String slug, String displayName, String avatarUrl, BigDecimal avgRating,
-                      int reviewCount, BigDecimal minPrice, ChannelRow matchedChannel, PackageRow matchedPackage) {}
+                      int reviewCount, BigDecimal minPrice) {}
 
-    public Map<Long, Row> load(Collection<Long> kolIds, KolAiCriteria criteria) {
+    public Map<Long, Row> load(Collection<Long> kolIds) {
         if (kolIds.isEmpty()) return Map.of();
-        List<Object> params = new ArrayList<>();
-        StringBuilder sql = new StringBuilder("""
-                SELECT k.id, k.slug, k.display_name, k.avatar_url, k.avg_rating, k.review_count, k.min_price,
-                       ch.id AS channel_id, ch.platform AS channel_platform, ch.url AS channel_url,
-                       ch.username AS channel_username, ch.follower_count AS channel_followers,
-                       ch.engagement_rate AS channel_engagement, ch.verified AS channel_verified,
-                       pk.id AS package_id, pk.type AS package_type, pk.platform AS package_platform,
-                       pk.price AS package_price
+        Map<Long, Row> rows = new LinkedHashMap<>();
+        db.sql("""
+                SELECT k.id, k.slug, k.display_name, k.avatar_url, k.avg_rating, k.review_count, k.min_price
                 FROM kol_profile k
                 JOIN app_user u ON u.id = k.user_id AND u.status = 'ACTIVE'
-                LEFT JOIN LATERAL (
-                    SELECT c.id, c.platform, c.url, c.username, c.follower_count, c.engagement_rate, c.verified
-                    FROM kol_social_channel c
-                    WHERE c.kol_profile_id = k.id
-                """);
-        if (!criteria.platforms().isEmpty()) {
-            sql.append(" AND c.platform IN (").append(placeholders(criteria.platforms().size())).append(")");
-            criteria.platforms().forEach(platform -> params.add(platform.name()));
-        }
-        if (criteria.minFollowers() != null) {
-            sql.append(" AND c.follower_count >= ?");
-            params.add(criteria.minFollowers());
-        }
-        if (criteria.maxFollowers() != null) {
-            sql.append(" AND c.follower_count <= ?");
-            params.add(criteria.maxFollowers());
-        }
-        sql.append(" ORDER BY c.follower_count DESC, c.id LIMIT 1) ch ON TRUE");
-        sql.append("""
-                 LEFT JOIN LATERAL (
-                    SELECT p.id, p.type, p.platform, p.price
-                    FROM kol_pricing_package p
-                    WHERE p.kol_profile_id = k.id
-                """);
-        if (criteria.minPrice() != null) {
-            sql.append(" AND p.price >= ?");
-            params.add(criteria.minPrice());
-        }
-        if (criteria.maxPrice() != null) {
-            sql.append(" AND p.price <= ?");
-            params.add(criteria.maxPrice());
-        }
-        if (criteria.serviceType() != null) {
-            sql.append(" AND p.type = ?");
-            params.add(criteria.serviceType().name());
-        }
-        sql.append(" ORDER BY p.price, p.id LIMIT 1) pk ON TRUE");
-        sql.append(" WHERE k.status = 'APPROVED' AND k.id IN (").append(placeholders(kolIds.size())).append(")");
-        params.addAll(kolIds);
-
-        Map<Long, Row> rows = new LinkedHashMap<>();
-        db.sql(sql.toString()).params(params).query((rs, index) -> {
-            Long channelId = rs.getObject("channel_id", Long.class);
-            ChannelRow channel = channelId == null ? null : new ChannelRow(channelId,
-                    rs.getString("channel_platform"), rs.getString("channel_url"), rs.getString("channel_username"),
-                    rs.getLong("channel_followers"), rs.getBigDecimal("channel_engagement"),
-                    rs.getBoolean("channel_verified"));
-            Long packageId = rs.getObject("package_id", Long.class);
-            PackageRow pricing = packageId == null ? null : new PackageRow(packageId,
-                    rs.getString("package_type"), rs.getString("package_platform"),
-                    rs.getBigDecimal("package_price"));
-            return new Row(rs.getLong("id"), rs.getString("slug"), rs.getString("display_name"),
-                    rs.getString("avatar_url"), rs.getBigDecimal("avg_rating"), rs.getInt("review_count"),
-                    rs.getBigDecimal("min_price"), channel, pricing);
-        }).list().forEach(row -> rows.put(row.kolId(), row));
+                WHERE k.status = 'APPROVED' AND k.id IN (%s)
+                """.formatted(placeholders(kolIds.size())))
+                .params(List.copyOf(kolIds))
+                .query((rs, index) -> new Row(rs.getLong("id"), rs.getString("slug"),
+                        rs.getString("display_name"), rs.getString("avatar_url"), rs.getBigDecimal("avg_rating"),
+                        rs.getInt("review_count"), rs.getBigDecimal("min_price")))
+                .list().forEach(row -> rows.put(row.kolId(), row));
         return rows;
     }
 
@@ -118,6 +64,23 @@ public class KolAiReadRepository {
         return byKol;
     }
 
+    public Map<Long, List<PackageRow>> packages(Collection<Long> kolIds) {
+        if (kolIds.isEmpty()) return Map.of();
+        Map<Long, List<PackageRow>> byKol = new LinkedHashMap<>();
+        db.sql("""
+                SELECT kol_profile_id, id, type, platform, price
+                FROM kol_pricing_package WHERE kol_profile_id IN (%s)
+                ORDER BY kol_profile_id, price, id
+                """.formatted(placeholders(kolIds.size())))
+                .params(List.copyOf(kolIds))
+                .query((rs, index) -> new PackageByKol(rs.getLong("kol_profile_id"), new PackageRow(
+                        rs.getLong("id"), rs.getString("type"), rs.getString("platform"),
+                        rs.getBigDecimal("price"))))
+                .list()
+                .forEach(row -> byKol.computeIfAbsent(row.kolId(), key -> new ArrayList<>()).add(row.packageRow()));
+        return byKol;
+    }
+
     public Map<Long, List<String>> categorySlugs(Collection<Long> kolIds) {
         if (kolIds.isEmpty()) return Map.of();
         Map<Long, List<String>> byKol = new LinkedHashMap<>();
@@ -135,6 +98,8 @@ public class KolAiReadRepository {
     }
 
     private record ChannelByKol(Long kolId, ChannelRow channel) {}
+
+    private record PackageByKol(Long kolId, PackageRow packageRow) {}
 
     private record CategoryByKol(Long kolId, String slug) {}
 

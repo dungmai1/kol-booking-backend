@@ -3,6 +3,7 @@ package kolbooking.datn.ai.service;
 import kolbooking.datn.ai.dto.AiPlanning.Criteria;
 import kolbooking.datn.ai.dto.AiPlanning.PublicCriteria;
 import kolbooking.datn.ai.dto.AiPlanning.State;
+import kolbooking.datn.ai.dto.AiSearchCriteriaInput;
 import kolbooking.datn.ai.dto.AiSearchRequest;
 import kolbooking.datn.common.domain.Category;
 import kolbooking.datn.common.exception.BusinessException;
@@ -12,6 +13,7 @@ import kolbooking.datn.kol.domain.Gender;
 import kolbooking.datn.kol.domain.Platform;
 import kolbooking.datn.kol.domain.PricingPackageType;
 import kolbooking.datn.kol.dto.KolAiCriteria;
+import kolbooking.datn.kol.dto.KolAiQuery;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
@@ -28,62 +30,63 @@ import java.util.stream.Collectors;
 public class AiCriteriaResolver {
     private final CategoryRepository categories;
 
-    public record Resolved(KolAiCriteria criteria, String goal) {}
-
-    public Resolved resolve(AiSearchRequest request) {
+    public KolAiQuery resolve(AiSearchRequest request) {
         Set<String> slugs = categories.findAll().stream()
                 .map(Category::getSlug).collect(Collectors.toUnmodifiableSet());
-        String category = request.categorySlug() == null ? null
-                : text(request.categorySlug(), "categorySlug", 120).toLowerCase(Locale.ROOT);
+        String goal = request.goal() == null ? null : text(request.goal(), "goal", 24).toUpperCase(Locale.ROOT);
+        if (goal != null && !AiCriteriaValidator.GOALS.contains(goal)) throw invalid("goal không hợp lệ");
+        return new KolAiQuery(criteria(request, slugs),
+                request.preferred() == null ? null : criteria(request.preferred(), slugs), goal);
+    }
+
+    private static KolAiCriteria criteria(AiSearchCriteriaInput source, Set<String> slugs) {
+        String category = source.categorySlug() == null ? null
+                : text(source.categorySlug(), "categorySlug", 120).toLowerCase(Locale.ROOT);
         if (category != null && !slugs.contains(category)) throw invalid("categorySlug không tồn tại");
-        Set<Platform> platforms = platforms(request.platforms());
-        Long minFollowers = followers(request.minFollowers(), "minFollowers");
-        Long maxFollowers = followers(request.maxFollowers(), "maxFollowers");
+        Set<Platform> platforms = platforms(source.platforms());
+        Long minFollowers = followers(source.minFollowers(), "minFollowers");
+        Long maxFollowers = followers(source.maxFollowers(), "maxFollowers");
         if (minFollowers != null && maxFollowers != null && minFollowers > maxFollowers) {
             throw invalid("minFollowers lớn hơn maxFollowers");
         }
-        BigDecimal minPrice = money(request.minBudgetVnd(), "minBudgetVnd");
-        BigDecimal maxPrice = money(request.maxBudgetVnd(), "maxBudgetVnd");
+        BigDecimal minPrice = money(source.minBudgetVnd(), "minBudgetVnd");
+        BigDecimal maxPrice = money(source.maxBudgetVnd(), "maxBudgetVnd");
         if (minPrice != null && maxPrice != null && minPrice.compareTo(maxPrice) > 0) {
             throw invalid("minBudgetVnd lớn hơn maxBudgetVnd");
         }
-        String city = text(request.city(), "city", 150);
-        String country = text(request.country(), "country", 100);
-        Gender gender = enumValue(Gender.class, request.gender(), "gender");
-        PricingPackageType serviceType = enumValue(PricingPackageType.class, request.serviceType(), "serviceType");
-        String goal = request.goal() == null ? null : text(request.goal(), "goal", 24).toUpperCase(Locale.ROOT);
-        if (goal != null && !AiCriteriaValidator.GOALS.contains(goal)) throw invalid("goal không hợp lệ");
-        return new Resolved(new KolAiCriteria(category, platforms, minFollowers, maxFollowers, minPrice, maxPrice,
-                city, country, gender, serviceType), goal);
+        return new KolAiCriteria(category, platforms, minFollowers, maxFollowers, minPrice, maxPrice,
+                text(source.city(), "city", 150), text(source.country(), "country", 100),
+                enumValue(Gender.class, source.gender(), "gender"),
+                enumValue(PricingPackageType.class, source.serviceType(), "serviceType"));
     }
 
     /**
-     * Same field precedence as the legacy criteria projection: followers and budget pick the group
-     * that carries a bound, the remaining fields fall back from required to preferred.
+     * Required stays a hard filter, preferred stays soft. Nothing is merged here: the ranker scores
+     * preferred criteria and can only do that if the split survives.
      */
-    public KolAiCriteria fromState(State state) {
+    public KolAiQuery fromState(State state) {
         Criteria required = state.required();
         Criteria preferred = state.preferred();
-        Criteria followerSource = required.minFollowers() != null || required.maxFollowers() != null
-                ? required : preferred;
-        Criteria budgetSource = required.minBudgetVnd() != null || required.maxBudgetVnd() != null
-                ? required : preferred;
-        List<String> platformNames = required.platforms() != null && !required.platforms().isEmpty()
-                ? required.platforms() : preferred.platforms();
-        return new KolAiCriteria(
-                first(required.categorySlug(), preferred.categorySlug()),
-                parsePlatforms(platformNames),
-                followerSource.minFollowers(),
-                followerSource.maxFollowers(),
-                parseMoney(budgetSource.minBudgetVnd()),
-                parseMoney(budgetSource.maxBudgetVnd()),
-                first(required.city(), preferred.city()),
-                first(required.country(), preferred.country()),
-                parseEnum(Gender.class, first(required.gender(), preferred.gender())),
-                parseEnum(PricingPackageType.class, first(required.serviceType(), preferred.serviceType())));
+        return new KolAiQuery(criteria(required), criteria(preferred),
+                first(required.goal(), preferred.goal()));
     }
 
-    public PublicCriteria toPublic(KolAiCriteria criteria, String goal) {
+    private static KolAiCriteria criteria(Criteria source) {
+        return new KolAiCriteria(
+                source.categorySlug(),
+                parsePlatforms(source.platforms()),
+                source.minFollowers(),
+                source.maxFollowers(),
+                parseMoney(source.minBudgetVnd()),
+                parseMoney(source.maxBudgetVnd()),
+                source.city(),
+                source.country(),
+                parseEnum(Gender.class, source.gender()),
+                parseEnum(PricingPackageType.class, source.serviceType()));
+    }
+
+    public PublicCriteria toPublic(KolAiQuery query) {
+        KolAiCriteria criteria = query.required();
         return new PublicCriteria(
                 criteria.categorySlug(),
                 criteria.platforms().stream().map(Enum::name).sorted().toList(),
@@ -95,7 +98,7 @@ public class AiCriteriaResolver {
                 criteria.country(),
                 criteria.gender() == null ? null : criteria.gender().name(),
                 criteria.serviceType() == null ? null : criteria.serviceType().name(),
-                goal);
+                query.goal());
     }
 
     private static Set<Platform> platforms(List<String> values) {

@@ -4,8 +4,9 @@ import java.math.BigDecimal;
 import java.util.List;
 
 /**
- * Canonical body of POST /api/v1/ai-assistant/search. Only these fields are accepted;
- * the controller rejects any other key before conversion.
+ * Canonical body of POST /api/v1/ai-assistant/search. Only these fields are accepted; the
+ * controller rejects any other key (including inside {@code preferred}) before conversion.
+ * Every top-level criteria field is a hard filter; {@code preferred} is optional and soft.
  */
 public record AiSearchRequest(
         String categorySlug,
@@ -19,5 +20,6 @@ public record AiSearchRequest(
         String gender,
         String serviceType,
         String goal,
-        Integer limit
-) {}
+        Integer limit,
+        AiSearchCriteria preferred
+) implements AiSearchCriteriaInput {}
