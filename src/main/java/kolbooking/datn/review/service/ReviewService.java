@@ -27,8 +27,6 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.time.Duration;
 import java.time.Instant;
 
@@ -130,21 +128,15 @@ public class ReviewService {
 
     @Transactional(readOnly = true)
     public Page<ReviewResponse> listForUser(Long targetUserId, Pageable pageable) {
-        return reviewRepository.findByTargetIdOrderByCreatedAtDesc(targetUserId, pageable)
-                .map(reviewAuthorEnricher::toDto);
+        return reviewRepository.pageWithAuthors(targetUserId, pageable)
+                .map(row -> ReviewMapper.toDto(row.getReview(), row.getDisplayName(), row.getAvatarUrl(),
+                        row.getKolSlug(), row.getBrandId()));
     }
 
     private void recomputeKolRating(KolProfile kol) {
-        Page<Review> all = reviewRepository.findByTargetIdOrderByCreatedAtDesc(
-                kol.getUserId(), Pageable.unpaged());
-        long count = all.getTotalElements();
-        BigDecimal avg = BigDecimal.ZERO;
-        if (count > 0) {
-            int sum = all.getContent().stream().mapToInt(Review::getRating).sum();
-            avg = BigDecimal.valueOf(sum).divide(BigDecimal.valueOf(count), 2, RoundingMode.HALF_UP);
-        }
-        kol.setAvgRating(avg);
-        kol.setReviewCount((int) count);
+        var rating = reviewRepository.ratingTotals(kol.getUserId());
+        kol.setAvgRating(rating.average());
+        kol.setReviewCount((int) rating.getReviewCount());
         kolProfileRepository.save(kol);
     }
 }

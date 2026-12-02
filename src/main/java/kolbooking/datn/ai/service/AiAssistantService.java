@@ -3,9 +3,11 @@ package kolbooking.datn.ai.service;
 import kolbooking.datn.ai.client.AiPlannerClient;
 import kolbooking.datn.ai.dto.AiChatRequest;
 import kolbooking.datn.ai.dto.AiChatResponse;
+import kolbooking.datn.ai.dto.AiComparisonResponse;
 import kolbooking.datn.ai.dto.AiHealthResponse;
 import kolbooking.datn.ai.dto.AiKolMatch;
 import kolbooking.datn.ai.dto.AiPlanning.*;
+import kolbooking.datn.ai.dto.AiSearchCriteria;
 import kolbooking.datn.ai.dto.KolRecommendationItem;
 import kolbooking.datn.ai.dto.KolSearchCriteria;
 import kolbooking.datn.common.exception.BusinessException;
@@ -13,6 +15,8 @@ import kolbooking.datn.common.repository.CategoryRepository;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import kolbooking.datn.common.util.SecurityUtils;
+import kolbooking.datn.kol.dto.KolAiCriteria;
+import kolbooking.datn.kol.dto.KolAiQuery;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -36,17 +40,21 @@ public class AiAssistantService {
     private final AiCriteriaValidator validator;
     private final AiCriteriaResolver resolver;
     private final AiKolSearchService search;
+    private final AiComparisonService comparisons;
     private final CategoryRepository categories;
     private final boolean structuredFallback;
+    private final boolean shareShortlistWithPlanner;
     private final MeterRegistry metrics;
     private final Semaphore slots;
     private final AiChatQuota quota = new AiChatQuota();
     private final ConcurrentHashMap.KeySetView<Long, Boolean> activeUsers = ConcurrentHashMap.newKeySet();
 
     public AiAssistantService(AiConversationService conversations, AiPlannerClient planner, AiCriteriaValidator validator,
-            AiCriteriaResolver resolver, AiKolSearchService search, CategoryRepository categories,
+            AiCriteriaResolver resolver, AiKolSearchService search, AiComparisonService comparisons,
+            CategoryRepository categories,
             @Value("${app.ai-assistant.structured-fallback-enabled:false}") boolean structuredFallback,
             @Value("${app.ai-assistant.max-concurrent:8}") int maxConcurrent,
+            @Value("${app.ai-assistant.share-shortlist-with-planner:false}") boolean shareShortlistWithPlanner,
             MeterRegistry metrics) {
         if (maxConcurrent < 1) throw new IllegalArgumentException("Assistant concurrency limit must be positive");
         this.conversations = conversations;
@@ -54,8 +62,10 @@ public class AiAssistantService {
         this.validator = validator;
         this.resolver = resolver;
         this.search = search;
+        this.comparisons = comparisons;
         this.categories = categories;
         this.structuredFallback = structuredFallback;
+        this.shareShortlistWithPlanner = shareShortlistWithPlanner;
         this.metrics = metrics;
         this.slots = new Semaphore(maxConcurrent);
     }
@@ -93,30 +103,52 @@ public class AiAssistantService {
             boolean fellBack = plan == null;
             AiCriteriaValidator.Applied applied = plan == null ? null : validator.apply(turn.state(), plan, catalog);
             State updated = applied == null ? turn.state() : applied.state();
+            boolean outOfScope = plan != null && plan.intent() == Intent.OUT_OF_SCOPE;
+            List<String> questions = fellBack || outOfScope ? List.of() : validator.questions(updated);
+
+            boolean searchable = questions.isEmpty() && !outOfScope
+                    && (fellBack || (applied != null && applied.search() != null) || plan.intent() == Intent.SEARCH);
+            boolean compareRequested = !fellBack && questions.isEmpty() && !outOfScope
+                    && ((applied != null && applied.compare() != null) || plan.intent() == Intent.COMPARE);
+
+            AiKolSearchService.Result found = new AiKolSearchService.Result(List.of(), false, null);
+            if (searchable) {
+                int limit = applied != null && applied.search() != null
+                        ? applied.search().limit() : AiKolSearchService.DEFAULT_LIMIT;
+                try {
+                    found = search.search(resolver.fromState(updated), limit);
+                } catch (RuntimeException failure) {
+                    // Criteria are still worth keeping even when the search read fails.
+                    conversations.complete(turn, updated);
+                    complete = true;
+                    throw failure;
+                }
+                updated = withShortlist(updated, found);
+            }
             Instant expires = conversations.complete(turn, updated);
             complete = true;
 
-            boolean outOfScope = plan != null && plan.intent() == Intent.OUT_OF_SCOPE;
-            List<String> questions = fellBack || outOfScope ? List.of() : validator.questions(updated);
-            boolean searchable = questions.isEmpty() && !outOfScope
-                    && (fellBack || applied.search() != null
-                    || plan.intent() == Intent.SEARCH);
-            int limit = applied != null && applied.search() != null
-                    ? applied.search().limit() : AiKolSearchService.DEFAULT_LIMIT;
-            AiKolSearchService.Result found = searchable
-                    ? search.search(resolver.fromState(updated), limit)
-                    : new AiKolSearchService.Result(List.of(), false, null);
+            AiComparisonResponse comparison = null;
+            if (compareRequested && questions.isEmpty()) {
+                ComparisonAttempt attempt = compare(applied, updated);
+                comparison = attempt.comparison();
+                if (attempt.question() != null) questions = List.of(attempt.question());
+            }
+
             String type = !questions.isEmpty() ? Intent.CLARIFY.name()
                     : outOfScope ? Intent.OUT_OF_SCOPE.name()
                     : searchable ? Intent.SEARCH.name()
+                    : comparison != null ? Intent.COMPARE.name()
                     : plan.intent().name();
-            String reply = reply(questions, outOfScope, searchable, fellBack, found.matches().size());
+            String reply = reply(questions, outOfScope, searchable, fellBack, found.matches().size(),
+                    comparison == null ? 0 : comparison.columns().size());
             List<KolRecommendationItem> recommendations = found.matches().stream()
                     .map(AiAssistantService::toLegacy).toList();
             return new AiChatResponse(turn.id().toString(), reply, type, toLegacy(updated), recommendations,
                     !questions.isEmpty(), questions, expires,
                     version == 2 ? new Result(type, PublicState.from(updated), structuredFallback,
-                            found.matches(), found.hasMore(), found.rankingScope()) : null);
+                            found.matches(), found.hasMore(), found.rankingScope(), comparison) : null,
+                    comparison);
         } finally {
             if (slotAcquired) slots.release();
             if (ownerAcquired) activeUsers.remove(owner);
@@ -131,8 +163,14 @@ public class AiAssistantService {
      */
     private Plan plan(AiConversationService.Turn turn, AiChatRequest request, List<CategoryOption> catalog) {
         try {
+            // The Phase 1+ planner wire schema caps selectedIds at zero; keep the shortlist
+            // server-side until the planner accepts it, then flip share-shortlist-with-planner.
+            State wireState = new State(turn.state().required(), turn.state().preferred(),
+                    turn.state().clarificationSlots(),
+                    shareShortlistWithPlanner ? turn.state().selectedIds() : List.of(),
+                    turn.state().brief());
             Plan plan = planner.plan(new Request(2, UUID.randomUUID(), "vi-VN",
-                    CONTACT.matcher(request.message()).replaceAll("[ẩn liên hệ]"), turn.state(), catalog));
+                    CONTACT.matcher(request.message()).replaceAll("[ẩn liên hệ]"), wireState, catalog));
             return plan;
         } catch (BusinessException outage) {
             if (!structuredFallback || !isOutage(outage)) throw outage;
@@ -151,13 +189,77 @@ public class AiAssistantService {
     }
 
     private static String reply(List<String> questions, boolean outOfScope, boolean searchable,
-                                boolean fellBack, int matches) {
+                                boolean fellBack, int matches, int comparedColumns) {
         String prefix = fellBack ? "Trợ lý AI đang gián đoạn, kết quả theo tiêu chí đã lưu. " : "";
-        if (!questions.isEmpty()) return prefix + "Mình cần làm rõ một vài tiêu chí.";
+        if (!questions.isEmpty()) return prefix + (questions.size() == 1 ? questions.get(0)
+                : "Mình cần làm rõ một vài tiêu chí.");
         if (outOfScope) return "Mình có thể giúp bạn xác định tiêu chí tìm KOL.";
+        if (comparedColumns > 0) return prefix + "Mình đã so sánh " + comparedColumns + " KOL.";
         if (!searchable) return prefix + "Mình đã ghi nhận tiêu chí. Phiên bản này chưa truy vấn danh sách KOL.";
         if (matches == 0) return prefix + "Chưa có KOL nào khớp toàn bộ tiêu chí hiện tại.";
         return prefix + "Mình tìm thấy " + matches + " KOL phù hợp.";
+    }
+
+    private record ComparisonAttempt(AiComparisonResponse comparison, String question) {}
+
+    private ComparisonAttempt compare(AiCriteriaValidator.Applied applied, State state) {
+        List<Long> ids;
+        KolAiCriteria criteria;
+        if (applied != null && applied.compare() != null) {
+            ids = applied.compare().kolIds();
+            if (!shortlist(state).containsAll(ids)) {
+                return new ComparisonAttempt(null, "Bạn muốn so sánh những KOL nào trong danh sách vừa xem?");
+            }
+            criteria = applied.compare().criteria() == null
+                    ? sessionCriteria(state)
+                    : toolCriteria(applied.compare().criteria());
+        } else {
+            ids = shortlist(state);
+            if (ids.size() < 2 || ids.size() > 4) {
+                return new ComparisonAttempt(null, "Hãy chọn từ 2 đến 4 KOL đã xem để so sánh.");
+            }
+            criteria = sessionCriteria(state);
+        }
+        try {
+            return new ComparisonAttempt(comparisons.compare(ids, criteria), null);
+        } catch (BusinessException notVisible) {
+            if (!"KOL_NOT_FOUND".equals(notVisible.getErrorCode())) throw notVisible;
+            return new ComparisonAttempt(null, "Một số KOL không còn khả dụng. Hãy tìm lại danh sách trước khi so sánh.");
+        }
+    }
+
+    private KolAiCriteria sessionCriteria(State state) {
+        KolAiQuery session = resolver.fromState(state);
+        return AiCriteriaResolver.mergeForScoring(session.required(), session.preferred());
+    }
+
+    private KolAiCriteria toolCriteria(AiSearchCriteria criteria) {
+        try {
+            return resolver.resolveCriteria(criteria);
+        } catch (BusinessException invalid) {
+            throw AiCriteriaValidator.badResponse();
+        }
+    }
+
+    private static State withShortlist(State state, AiKolSearchService.Result found) {
+        List<String> ids = found.matches().stream()
+                .map(match -> match.kolId().toString())
+                .distinct()
+                .limit(10)
+                .toList();
+        return new State(state.required(), state.preferred(), state.clarificationSlots(), ids, state.brief());
+    }
+
+    private static List<Long> shortlist(State state) {
+        List<Long> ids = new java.util.ArrayList<>();
+        for (String id : state.selectedIds()) {
+            try {
+                ids.add(Long.valueOf(id));
+            } catch (NumberFormatException ignored) {
+                // A shortlist entry we did not write is not a valid referent.
+            }
+        }
+        return ids;
     }
 
     private static BusinessException rateLimited() {

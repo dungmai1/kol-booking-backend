@@ -31,12 +31,41 @@ public class AiCriteriaResolver {
     private final CategoryRepository categories;
 
     public KolAiQuery resolve(AiSearchRequest request) {
-        Set<String> slugs = categories.findAll().stream()
-                .map(Category::getSlug).collect(Collectors.toUnmodifiableSet());
+        Set<String> slugs = slugs();
         String goal = request.goal() == null ? null : text(request.goal(), "goal", 24).toUpperCase(Locale.ROOT);
         if (goal != null && !AiCriteriaValidator.GOALS.contains(goal)) throw invalid("goal không hợp lệ");
         return new KolAiQuery(criteria(request, slugs),
                 request.preferred() == null ? null : criteria(request.preferred(), slugs), goal);
+    }
+
+    public KolAiCriteria resolveCriteria(AiSearchCriteriaInput source) {
+        return criteria(source, slugs());
+    }
+
+    /**
+     * Merges the session's required and preferred criteria into one soft set for comparison
+     * scoring: nothing filters here, so required values only win field precedence.
+     */
+    public static KolAiCriteria mergeForScoring(KolAiCriteria required, KolAiCriteria preferred) {
+        KolAiCriteria followers = required.minFollowers() != null || required.maxFollowers() != null
+                ? required : preferred;
+        KolAiCriteria budget = required.minPrice() != null || required.maxPrice() != null
+                ? required : preferred;
+        return new KolAiCriteria(
+                first(required.categorySlug(), preferred.categorySlug()),
+                required.platforms().isEmpty() ? preferred.platforms() : required.platforms(),
+                followers.minFollowers(),
+                followers.maxFollowers(),
+                budget.minPrice(),
+                budget.maxPrice(),
+                first(required.city(), preferred.city()),
+                first(required.country(), preferred.country()),
+                required.gender() != null ? required.gender() : preferred.gender(),
+                required.serviceType() != null ? required.serviceType() : preferred.serviceType());
+    }
+
+    private Set<String> slugs() {
+        return categories.findAll().stream().map(Category::getSlug).collect(Collectors.toUnmodifiableSet());
     }
 
     private static KolAiCriteria criteria(AiSearchCriteriaInput source, Set<String> slugs) {

@@ -15,17 +15,12 @@ import kolbooking.datn.common.exception.ErrorCode;
 import kolbooking.datn.common.exception.ResourceNotFoundException;
 import kolbooking.datn.common.util.SecurityUtils;
 import kolbooking.datn.common.util.StringFieldUpdates;
-import kolbooking.datn.review.domain.Review;
 import kolbooking.datn.review.repository.ReviewRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.data.domain.Page;
-import org.springframework.data.domain.Pageable;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
-import java.math.BigDecimal;
-import java.math.RoundingMode;
 
 @Slf4j
 @Service
@@ -121,8 +116,8 @@ public class BrandProfileService {
     @org.springframework.transaction.annotation.Transactional(readOnly = true)
     public BrandPublicResponse getPublicById(Long id) {
         BrandProfile profile = requirePublicBrand(id);
-        RatingSummary rating = computeRating(profile.getUserId());
-        return BrandMapper.toPublic(profile, rating.avgRating(), rating.reviewCount());
+        var rating = reviewRepository.ratingTotals(profile.getUserId());
+        return BrandMapper.toPublic(profile, rating.average(), (int) rating.getReviewCount());
     }
 
     /** Ensures the brand exists and is visible to the current caller (public APPROVED or owner preview). */
@@ -145,20 +140,6 @@ public class BrandProfileService {
         }
         return profile;
     }
-
-    private RatingSummary computeRating(Long targetUserId) {
-        Page<Review> all = reviewRepository.findByTargetIdOrderByCreatedAtDesc(
-                targetUserId, Pageable.unpaged());
-        long count = all.getTotalElements();
-        BigDecimal avg = BigDecimal.ZERO;
-        if (count > 0) {
-            int sum = all.getContent().stream().mapToInt(Review::getRating).sum();
-            avg = BigDecimal.valueOf(sum).divide(BigDecimal.valueOf(count), 2, RoundingMode.HALF_UP);
-        }
-        return new RatingSummary(avg, (int) count);
-    }
-
-    private record RatingSummary(BigDecimal avgRating, int reviewCount) {}
 
     public BrandProfile getByUserId(Long userId) {
         return brandProfileRepository.findByUserId(userId)

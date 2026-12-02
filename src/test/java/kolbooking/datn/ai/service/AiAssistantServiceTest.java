@@ -7,6 +7,7 @@ import kolbooking.datn.ai.dto.AiChatRequest;
 import kolbooking.datn.ai.dto.AiPlanning.*;
 import kolbooking.datn.ai.repository.AiConversationRepository;
 import kolbooking.datn.ai.tool.AiToolRegistry;
+import kolbooking.datn.ai.tool.KolComparisonTool;
 import kolbooking.datn.ai.tool.KolSearchTool;
 import kolbooking.datn.auth.security.AppUserPrincipal;
 import kolbooking.datn.common.exception.BusinessException;
@@ -35,8 +36,9 @@ class AiAssistantServiceTest {
     private final AiConversationService conversations = mock(AiConversationService.class);
     private final AiCriteriaResolver resolver = mock(AiCriteriaResolver.class);
     private final AiKolSearchService search = mock(AiKolSearchService.class);
+    private final AiComparisonService comparisons = mock(AiComparisonService.class);
     private final AiCriteriaValidator validator =
-            new AiCriteriaValidator(new AiToolRegistry(new KolSearchTool()));
+            new AiCriteriaValidator(new AiToolRegistry(new KolSearchTool(), new KolComparisonTool(new ObjectMapper())));
     private final ObjectMapper json = new ObjectMapper().findAndRegisterModules();
 
     @BeforeEach void authenticate() {
@@ -52,8 +54,8 @@ class AiAssistantServiceTest {
         AiConversationRepository store = mock(AiConversationRepository.class);
         when(store.lockApprovedBrand(42)).thenReturn(Optional.empty());
         var service = new AiAssistantService(new AiConversationService(store, json), planner,
-                new AiCriteriaValidator(new AiToolRegistry(new KolSearchTool())), resolver, search, categories, false, 1,
-                new SimpleMeterRegistry());
+                new AiCriteriaValidator(new AiToolRegistry(new KolSearchTool(), new KolComparisonTool(new ObjectMapper()))),
+                resolver, search, comparisons, categories, false, 1, false, new SimpleMeterRegistry());
         assertThatThrownBy(() -> service.chat(new AiChatRequest(UUID.randomUUID().toString(), "TikTok", null)))
                 .isInstanceOfSatisfying(BusinessException.class, ex -> {
                     assertThat(ex.getStatus().value()).isEqualTo(403);
@@ -67,8 +69,8 @@ class AiAssistantServiceTest {
     @Test
     void plannerOutageIsReportedWhenStructuredFallbackIsDisabled() {
         UUID id = UUID.randomUUID();
-        var service = new AiAssistantService(conversations, planner, validator, resolver, search, categories, false, 1,
-                new SimpleMeterRegistry());
+        var service = new AiAssistantService(conversations, planner, validator, resolver, search, comparisons, categories, false, 1,
+                false, new SimpleMeterRegistry());
         when(conversations.begin(null, 42)).thenReturn(
                 new AiConversationService.Turn(id, UUID.randomUUID(), 5, 42, 0, State.empty(), true));
         when(categories.findAll(any(Pageable.class))).thenReturn(Page.empty());
@@ -85,8 +87,8 @@ class AiAssistantServiceTest {
     @Test
     void legacyKeepsEnvelopeAndV2OptsInToValidatedState() {
         UUID id = UUID.randomUUID();
-        var service = new AiAssistantService(conversations, planner, validator, resolver, search, categories, false, 1,
-                new SimpleMeterRegistry());
+        var service = new AiAssistantService(conversations, planner, validator, resolver, search, comparisons, categories, false, 1,
+                false, new SimpleMeterRegistry());
         when(conversations.begin(null, 42)).thenReturn(new AiConversationService.Turn(id, UUID.randomUUID(), 5, 42, 0,
                 State.empty(), true));
         when(categories.findAll(any(Pageable.class))).thenReturn(Page.empty());
@@ -96,6 +98,7 @@ class AiAssistantServiceTest {
 
         var legacy = json.valueToTree(service.chat(new AiChatRequest(null, "Tìm KOL", null)));
         assertThat(legacy.has("result")).isFalse();
+        assertThat(legacy.has("comparison")).isFalse();
         assertThat(legacy.get("recommendations").isEmpty()).isTrue();
         assertThat(legacy.get("needClarification").booleanValue()).isTrue();
         var v2 = service.chat(new AiChatRequest(null, "Tìm KOL", 2));

@@ -15,5 +15,6 @@ public record AiChatResponse(
         boolean needClarification,
         List<String> clarificationQuestions,
         @JsonFormat(shape = JsonFormat.Shape.STRING) Instant expiresAt,
-        @JsonInclude(JsonInclude.Include.NON_NULL) AiPlanning.Result result
+        @JsonInclude(JsonInclude.Include.NON_NULL) AiPlanning.Result result,
+        @JsonInclude(JsonInclude.Include.NON_NULL) AiComparisonResponse comparison
 ) {}

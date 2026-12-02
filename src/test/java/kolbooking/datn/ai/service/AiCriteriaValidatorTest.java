@@ -3,6 +3,7 @@ package kolbooking.datn.ai.service;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import kolbooking.datn.ai.dto.AiPlanning.*;
 import kolbooking.datn.ai.tool.AiToolRegistry;
+import kolbooking.datn.ai.tool.KolComparisonTool;
 import kolbooking.datn.ai.tool.KolSearchTool;
 import kolbooking.datn.common.exception.BusinessException;
 import org.junit.jupiter.api.Test;
@@ -14,7 +15,7 @@ import static org.assertj.core.api.Assertions.*;
 class AiCriteriaValidatorTest {
     private final ObjectMapper json = new ObjectMapper();
     private final AiCriteriaValidator validator =
-            new AiCriteriaValidator(new AiToolRegistry(new KolSearchTool()));
+            new AiCriteriaValidator(new AiToolRegistry(new KolSearchTool(), new KolComparisonTool(new ObjectMapper())));
     private final List<CategoryOption> catalog = List.of(new CategoryOption("beauty", "Làm đẹp"));
 
     @Test
@@ -73,6 +74,15 @@ class AiCriteriaValidatorTest {
                 new ToolCall(KolSearchTool.NAME, json.readValue("{\"kolId\":7}", com.fasterxml.jackson.databind.JsonNode.class))),
                 catalog)).isInstanceOfSatisfying(BusinessException.class,
                 e -> assertThat(e.getErrorCode()).isEqualTo("AI_SERVICE_BAD_RESPONSE"));
+        assertThatThrownBy(() -> validator.apply(State.empty(), new Plan(Intent.SEARCH, null, List.of(),
+                new ToolCall(KolComparisonTool.NAME, json.readValue("{\"kolIds\":[1,2]}",
+                        com.fasterxml.jackson.databind.JsonNode.class))), catalog))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.getErrorCode()).isEqualTo("AI_SERVICE_BAD_RESPONSE"));
+        var compare = validator.apply(State.empty(), new Plan(Intent.COMPARE, null, List.of(),
+                new ToolCall(KolComparisonTool.NAME, json.readValue("{\"kolIds\":[1,2]}",
+                        com.fasterxml.jackson.databind.JsonNode.class))), catalog);
+        assertThat(compare.compare().kolIds()).containsExactly(1L, 2L);
     }
 
     @Test

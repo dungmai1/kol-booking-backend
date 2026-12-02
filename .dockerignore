@@ -29,3 +29,6 @@ node_modules/
 uploads/
 .env
 *.tmp
+.gradle-home/
+deploy/
+.env.*

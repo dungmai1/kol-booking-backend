@@ -35,7 +35,8 @@ public final class AiPlanning {
     public record Plan(Intent intent, Delta delta, List<String> clarificationSlots, ToolCall toolCall) {}
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record Result(String type, PublicState criteriaState, boolean structuredFallbackAvailable,
-                         List<AiKolMatch> matches, boolean hasMore, String rankingScope) {}
+                         List<AiKolMatch> matches, boolean hasMore, String rankingScope,
+                         AiComparisonResponse comparison) {}
 
     public record PublicState(PublicCriteria required, PublicCriteria preferred, List<String> clarificationSlots,
                               List<String> selectedIds, Map<String, String> brief) {

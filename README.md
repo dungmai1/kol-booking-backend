@@ -1,4 +1,6 @@
-"# KOL Booking Backend
+# KOL Booking Backend
+
+**Dành cho nhà tuyển dụng:** [Giới thiệu đồ án, video demo và hai quyết định thiết kế](PORTFOLIO.md). Để chạy đầy đủ ba project trên một VPS, xem [hướng dẫn Docker Compose](deploy/vps/README.md).
 
 ## 📖 Tổng quan dự án
 

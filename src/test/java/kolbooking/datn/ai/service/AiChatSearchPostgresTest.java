@@ -8,6 +8,7 @@ import kolbooking.datn.ai.dto.AiChatResponse;
 import kolbooking.datn.ai.dto.AiPlanning.Delta;
 import kolbooking.datn.ai.dto.AiPlanning.Intent;
 import kolbooking.datn.ai.dto.AiPlanning.Plan;
+import kolbooking.datn.ai.dto.AiPlanning.Request;
 import kolbooking.datn.ai.dto.AiPlanning.ToolCall;
 import kolbooking.datn.auth.security.AppUserPrincipal;
 import kolbooking.datn.common.exception.BusinessException;
@@ -20,6 +21,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.mockito.ArgumentCaptor;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -79,6 +81,47 @@ class AiChatSearchPostgresTest {
         assertThat(legacy.hasNonNull("matchScore")).isTrue();
         assertThat(legacy.get("reason").isTextual()).isTrue();
         assertThat(response.recommendations().get(0).reasonCodes()).contains("BUDGET_IN_RANGE");
+    }
+
+    @Test
+    void compareToolAndImplicitCompareUseTheRevalidatedShortlist() throws Exception {
+        String city = uniqueCity();
+        long first = seedKol(city);
+        long second = seedKol(city);
+        signIn(seedBrand());
+
+        when(planner.plan(any())).thenReturn(
+                new Plan(Intent.SEARCH,
+                        new Delta(Map.of("required.city", json.getNodeFactory().textNode(city)), List.of()),
+                        List.of(), null),
+                new Plan(Intent.COMPARE, null, List.of(),
+                        new ToolCall("compare_kols", json.readTree("{\"kolIds\":[" + first + "," + second + "]}"))),
+                new Plan(Intent.COMPARE, null, List.of(), null),
+                new Plan(Intent.COMPARE, null, List.of(),
+                        new ToolCall("compare_kols", json.readTree("{\"kolIds\":[" + first + ",999999999]}"))));
+
+        AiChatResponse searched = assistant.chat(new AiChatRequest(null, "Tìm KOL ở " + city, 2));
+        assertThat(searched.recommendations()).hasSize(2);
+
+        AiChatResponse tool = assistant.chat(new AiChatRequest(searched.conversationId(), "So sánh hai KOL này", 2));
+        assertThat(tool.intent()).isEqualTo("COMPARE");
+        assertThat(tool.comparison()).isNotNull();
+        assertThat(tool.comparison().columns()).extracting(column -> column.kolId())
+                .containsExactly(first, second);
+        assertThat(tool.comparison().rankingScope()).isEqualTo("SCORE_V1");
+
+        AiChatResponse implicit = assistant.chat(new AiChatRequest(searched.conversationId(), "So sánh giúp mình", 2));
+        assertThat(implicit.comparison()).isNotNull();
+        assertThat(implicit.comparison().columns()).hasSize(2);
+
+        AiChatResponse unknown = assistant.chat(new AiChatRequest(searched.conversationId(), "So sánh KOL lạ", 2));
+        assertThat(unknown.comparison()).isNull();
+        assertThat(unknown.needClarification()).isTrue();
+
+        ArgumentCaptor<Request> requests = ArgumentCaptor.forClass(Request.class);
+        verify(planner, times(4)).plan(requests.capture());
+        assertThat(requests.getAllValues()).allSatisfy(request ->
+                assertThat(request.state().selectedIds()).isEmpty());
     }
 
     @Test

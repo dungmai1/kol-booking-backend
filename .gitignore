@@ -42,3 +42,10 @@ out/
 logs/
 /.claude
 /.firecrawl
+
+### Local tooling ###
+# Isolated Gradle home used by local builds
+.gradle-home/
+
+### Logs ###
+*.log

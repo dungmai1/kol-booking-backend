@@ -117,6 +117,7 @@ public class KolProfile {
     private Set<KolPortfolioItem> portfolio = new HashSet<>();
 
     @ManyToMany(fetch = FetchType.LAZY)
+    @BatchSize(size = 50)
     @JoinTable(
             name = "kol_category",
             joinColumns = @JoinColumn(name = "kol_profile_id"),

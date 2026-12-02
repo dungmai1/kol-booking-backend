@@ -3,6 +3,7 @@ package kolbooking.datn.ai.service;
 import com.fasterxml.jackson.databind.JsonNode;
 import kolbooking.datn.ai.dto.AiPlanning.*;
 import kolbooking.datn.ai.tool.AiToolRegistry;
+import kolbooking.datn.ai.tool.KolComparisonTool;
 import kolbooking.datn.ai.tool.KolSearchTool;
 import kolbooking.datn.common.exception.BusinessException;
 import kolbooking.datn.kol.domain.Gender;
@@ -49,7 +50,7 @@ public class AiCriteriaValidator {
     }
 
     /** A validated state update plus the typed tool invocation the planner asked for, if any. */
-    public record Applied(State state, KolSearchTool.Args search) {}
+    public record Applied(State state, KolSearchTool.Args search, KolComparisonTool.Args compare) {}
 
     public Applied apply(State prior, Plan plan, List<CategoryOption> catalog) {
         if (plan == null || plan.intent() == null) throw badResponse();
@@ -63,7 +64,7 @@ public class AiCriteriaValidator {
         if (plan.intent() == Intent.CLARIFY && slots.isEmpty()) slots.add("REQUIREMENTS");
         if (plan.intent() == Intent.OUT_OF_SCOPE) {
             if (invocation != null) throw badResponse();
-            return new Applied(prior, null);
+            return new Applied(prior, null, null);
         }
         Set<String> slugs = catalog.stream().map(CategoryOption::slug).collect(Collectors.toUnmodifiableSet());
         Map<String, Object> required = unpack(prior.required());
@@ -100,10 +101,16 @@ public class AiCriteriaValidator {
             slots.add("REQUIREMENTS");
         }
         // A tool call means "execute now": it may not arrive together with open clarifications or
-        // under a non-search intent, because then its result could not be shown honestly.
-        if (invocation != null && (plan.intent() != Intent.SEARCH || !slots.isEmpty())) throw badResponse();
+        // under an intent that does not match the tool, because then its result could not be shown
+        // honestly.
+        if (invocation != null) {
+            Intent requiredIntent = KolSearchTool.NAME.equals(invocation.name()) ? Intent.SEARCH : Intent.COMPARE;
+            if (plan.intent() != requiredIntent || !slots.isEmpty()) throw badResponse();
+        }
         return new Applied(new State(pack(required), pack(preferred), List.copyOf(slots), prior.selectedIds(),
-                prior.brief()), invocation == null ? null : invocation.search());
+                prior.brief()),
+                invocation == null ? null : invocation.search(),
+                invocation == null ? null : invocation.compare());
     }
 
     public List<String> questions(State state) {

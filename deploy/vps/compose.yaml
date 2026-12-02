@@ -1,0 +1,98 @@
+name: kol-portfolio
+x-runtime: &runtime
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: {max-size: "10m", max-file: "3"}
+
+services:
+  postgres:
+    <<: *runtime
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: kol_booking
+      POSTGRES_USER: kol_app
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U kol_app -d kol_booking"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  planner:
+    <<: *runtime
+    build: ../../../kol-booking-ai-planner
+    environment:
+      APP_AI_PLANNER_TOKEN: ${APP_AI_PLANNER_TOKEN:?set APP_AI_PLANNER_TOKEN}
+      MISTRAL_API_KEY: ${MISTRAL_API_KEY:?set MISTRAL_API_KEY}
+      MISTRAL_MODEL: ${MISTRAL_MODEL:-mistral-small-latest}
+    healthcheck:
+      test:
+        - CMD
+        - /app/.venv/bin/python
+        - -c
+        - "import os,json,urllib.request as u; r=u.Request('http://localhost:8001/health',headers={'X-Planner-Token':os.environ['APP_AI_PLANNER_TOKEN']}); assert json.load(u.urlopen(r,timeout=3))['status']=='ok'"
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    <<: *runtime
+    build: ../..
+    environment:
+      SPRING_PROFILES_ACTIVE: prod
+      SERVER_PORT: "8080"
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/kol_booking
+      SPRING_DATASOURCE_USERNAME: kol_app
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:?}
+      APP_JWT_SECRET: ${APP_JWT_SECRET:?set APP_JWT_SECRET}
+      APP_AI_PLANNER_BASE_URL: http://planner:8001
+      APP_AI_PLANNER_TOKEN: ${APP_AI_PLANNER_TOKEN:?}
+      PAYMENT_MOCK_SECRET: ${PAYMENT_MOCK_SECRET:?set PAYMENT_MOCK_SECRET}
+      APP_STORAGE_PROVIDER: local
+      APP_URL: https://${DEMO_DOMAIN:?set DEMO_DOMAIN}
+      APP_FRONTEND_URL: https://${DEMO_DOMAIN:?}
+      APP_CORS_ALLOWED_ORIGINS: https://${DEMO_DOMAIN:?}
+      APP_MAIL_PROVIDER: resend
+      APP_MAIL_FROM: ${APP_MAIL_FROM:-no-reply@example.invalid}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      VNPAY_TMN_CODE: ${VNPAY_TMN_CODE:-}
+      VNPAY_HASH_SECRET: ${VNPAY_HASH_SECRET:-}
+      VNPAY_RETURN_URL: https://${DEMO_DOMAIN:?}/api/v1/payments/vnpay/return
+    depends_on:
+      postgres: {condition: service_healthy}
+    volumes: [uploads:/app/uploads]
+
+  frontend:
+    <<: *runtime
+    build:
+      context: ../../../kol-booking-frontend
+      args:
+        NEXT_PUBLIC_API_URL: https://${DEMO_DOMAIN:?}/api/v1
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  gateway:
+    <<: *runtime
+    image: caddy:2-alpine
+    ports: ["80:80", "443:443"]
+    environment:
+      DEMO_DOMAIN: ${DEMO_DOMAIN:?}
+      DEMO_ALLOWED_IPS: ${DEMO_ALLOWED_IPS:?set reviewer IP or CIDR}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+      - caddyconfig:/config
+    depends_on:
+      backend: {condition: service_healthy}
+      frontend: {condition: service_healthy}
+
+volumes:
+  pgdata:
+  uploads:
+  caddydata:
+  caddyconfig:

@@ -1,0 +1,13 @@
+{$DEMO_DOMAIN} {
+	@denied not remote_ip {$DEMO_ALLOWED_IPS}
+	@api path /api/v1/* /uploads/*
+	route {
+		respond @denied 403
+		handle @api {
+			reverse_proxy backend:8080
+		}
+		handle {
+			reverse_proxy frontend:3000
+		}
+	}
+}

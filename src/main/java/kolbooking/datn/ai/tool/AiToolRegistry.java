@@ -13,12 +13,18 @@ import org.springframework.stereotype.Component;
 @RequiredArgsConstructor
 public class AiToolRegistry {
     private final KolSearchTool kolSearch;
+    private final KolComparisonTool kolComparison;
 
-    public record Invocation(KolSearchTool.Args search) {}
+    public record Invocation(String name, KolSearchTool.Args search, KolComparisonTool.Args compare) {}
 
     public Invocation validate(ToolCall call) {
         if (call == null || call.name() == null) throw AiCriteriaValidator.badResponse();
-        if (!KolSearchTool.NAME.equals(call.name())) throw AiCriteriaValidator.badResponse();
-        return new Invocation(kolSearch.parse(call.arguments()));
+        if (KolSearchTool.NAME.equals(call.name())) {
+            return new Invocation(call.name(), kolSearch.parse(call.arguments()), null);
+        }
+        if (KolComparisonTool.NAME.equals(call.name())) {
+            return new Invocation(call.name(), null, kolComparison.parse(call.arguments()));
+        }
+        throw AiCriteriaValidator.badResponse();
     }
 }

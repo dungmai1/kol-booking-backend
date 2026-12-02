@@ -5,12 +5,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import kolbooking.datn.ai.dto.AiSearchRequest;
 import kolbooking.datn.ai.dto.AiSearchResponse;
-import kolbooking.datn.brand.domain.BrandProfile;
-import kolbooking.datn.brand.domain.BrandProfileStatus;
-import kolbooking.datn.brand.repository.BrandProfileRepository;
 import kolbooking.datn.common.exception.BusinessException;
 import kolbooking.datn.common.exception.ErrorCode;
-import kolbooking.datn.common.util.SecurityUtils;
 import kolbooking.datn.kol.dto.KolAiQuery;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -27,26 +23,19 @@ public class AiSearchService {
     private static final Set<String> PREFERRED_FIELDS = Set.of("categorySlug", "platforms", "minFollowers",
             "maxFollowers", "minBudgetVnd", "maxBudgetVnd", "city", "country", "gender", "serviceType");
 
+    private final AiBrandAccess brandAccess;
     private final AiCriteriaResolver resolver;
     private final AiKolSearchService search;
-    private final BrandProfileRepository brands;
     private final ObjectMapper json;
 
     public AiSearchResponse search(JsonNode body) {
-        requireApprovedOwnedBrand(SecurityUtils.currentUserId());
+        brandAccess.requireApprovedOwnedBrand();
         AiSearchRequest request = parse(body);
         KolAiQuery query = resolver.resolve(request);
         AiKolSearchService.Result result = search.search(query,
                 request.limit() == null ? AiKolSearchService.DEFAULT_LIMIT : request.limit());
         return new AiSearchResponse(resolver.toPublic(query), result.matches(),
                 result.hasMore(), result.rankingScope());
-    }
-
-    private void requireApprovedOwnedBrand(long userId) {
-        BrandProfile brand = brands.findByUserId(userId).orElseThrow(AiSearchService::notApproved);
-        if (brand.getStatus() != BrandProfileStatus.APPROVED || !Long.valueOf(userId).equals(brand.getUserId())) {
-            throw notApproved();
-        }
     }
 
     private AiSearchRequest parse(JsonNode body) {
@@ -66,10 +55,6 @@ public class AiSearchService {
         } catch (JsonProcessingException ex) {
             throw invalid();
         }
-    }
-
-    private static BusinessException notApproved() {
-        return new BusinessException("Hồ sơ brand chưa được duyệt.", "BRAND_PROFILE_NOT_APPROVED", HttpStatus.FORBIDDEN);
     }
 
     private static BusinessException invalid() {
