@@ -156,8 +156,8 @@ Public:
 | GET | `/api/v1/kols/featured?limit=10` | KOL nổi bật |
 | GET | `/api/v1/kols/{slug}` | Chi tiết KOL theo slug (slug `[a-z0-9-]+`) |
 
-Tham số `/kols/search`:
-- `q` (string) — search theo display name / slug / bio
+Tham số `/kols/search` (URL GET, đúng tên dưới đây — phân biệt hoa/thường, không có dấu `s` ở `minFollower`/`maxFollower`):
+- `q` (string) — search theo display name / slug (không tìm trong bio)
 - `categoryIds` (List<Long>)
 - `platforms` (Set<Platform>)
 - `minFollower`, `maxFollower` (Long)
@@ -165,8 +165,13 @@ Tham số `/kols/search`:
 - `city`, `country` (string)
 - `gender` (`Gender`)
 - `minRating` (1..5, Double)
-- `sort` (default `featured`; gợi ý: `rating`, `priceAsc`, `priceDesc`, `newest`)
+- `sort` (default `featured`; giá trị nhận: `featured`, `rating`, `followers`, `price_asc`, `price_desc`, `newest`)
 - `page` (0-based), `size` (default 20)
+
+**Tên tham số lạ bị bỏ qua, không trả lỗi.** Controller chỉ đọc các tên ở trên; một tham số viết sai
+(ví dụ `minFollowers`, `min_follower`) không có tác dụng lọc và cũng không sinh 400 — response vẫn là
+toàn bộ danh sách. Giá trị `sort` không nhận diện được cũng rơi về thứ tự `featured`. Đây là chủ ý
+(giữ tương thích với caller cũ), nên khi filter "không ăn" thì kiểm tra lại tên tham số trước.
 
 Trả `ApiResponse<PageResponse<KolSummaryResponse>>`. Nếu request có JWT BRAND, mỗi item có `isFavorite: boolean` cho biết BRAND có favorite KOL đó hay chưa.
 

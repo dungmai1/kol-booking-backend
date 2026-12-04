@@ -18,13 +18,13 @@ public class AiToolRegistry {
     public record Invocation(String name, KolSearchTool.Args search, KolComparisonTool.Args compare) {}
 
     public Invocation validate(ToolCall call) {
-        if (call == null || call.name() == null) throw AiCriteriaValidator.badResponse();
+        if (call == null || call.name() == null) throw AiCriteriaValidator.badResponse("tool_missing_name");
         if (KolSearchTool.NAME.equals(call.name())) {
             return new Invocation(call.name(), kolSearch.parse(call.arguments()), null);
         }
         if (KolComparisonTool.NAME.equals(call.name())) {
             return new Invocation(call.name(), null, kolComparison.parse(call.arguments()));
         }
-        throw AiCriteriaValidator.badResponse();
+        throw AiCriteriaValidator.badResponse("tool_not_registered");
     }
 }

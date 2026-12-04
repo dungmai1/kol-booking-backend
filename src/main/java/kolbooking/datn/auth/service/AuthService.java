@@ -91,10 +91,14 @@ public class AuthService {
                     "Invalid email or password", ErrorCode.INVALID_CREDENTIALS, HttpStatus.UNAUTHORIZED);
         }
         if (user.getStatus() == UserStatus.BANNED) {
-            throw new BusinessException("Account banned", ErrorCode.ACCOUNT_BANNED, HttpStatus.FORBIDDEN);
+            throw new BusinessException(
+                    "Tài khoản của bạn đã bị cấm. Vui lòng liên hệ bộ phận hỗ trợ.",
+                    ErrorCode.ACCOUNT_BANNED, HttpStatus.FORBIDDEN);
         }
         if (user.getStatus() == UserStatus.INACTIVE) {
-            throw new BusinessException("Account is deactivated", ErrorCode.ACCOUNT_INACTIVE, HttpStatus.FORBIDDEN);
+            throw new BusinessException(
+                    "Tài khoản của bạn đã bị vô hiệu hóa. Vui lòng liên hệ bộ phận hỗ trợ.",
+                    ErrorCode.ACCOUNT_INACTIVE, HttpStatus.FORBIDDEN);
         }
 
         return buildTokens(user);
@@ -118,10 +122,14 @@ public class AuthService {
                         "User not found", ErrorCode.UNAUTHORIZED, HttpStatus.UNAUTHORIZED));
 
         if (user.getStatus() == UserStatus.BANNED) {
-            throw new BusinessException("Account banned", ErrorCode.ACCOUNT_BANNED, HttpStatus.FORBIDDEN);
+            throw new BusinessException(
+                    "Tài khoản của bạn đã bị cấm. Vui lòng liên hệ bộ phận hỗ trợ.",
+                    ErrorCode.ACCOUNT_BANNED, HttpStatus.FORBIDDEN);
         }
         if (user.getStatus() == UserStatus.INACTIVE) {
-            throw new BusinessException("Account is deactivated", ErrorCode.ACCOUNT_INACTIVE, HttpStatus.FORBIDDEN);
+            throw new BusinessException(
+                    "Tài khoản của bạn đã bị vô hiệu hóa. Vui lòng liên hệ bộ phận hỗ trợ.",
+                    ErrorCode.ACCOUNT_INACTIVE, HttpStatus.FORBIDDEN);
         }
 
         stored.setRevoked(true);

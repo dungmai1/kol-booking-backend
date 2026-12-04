@@ -54,12 +54,14 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                     UserStatus status = principal.getStatus();
                     if (status == UserStatus.BANNED) {
                         writeError(response, HttpServletResponse.SC_FORBIDDEN,
-                                "Account banned", ErrorCode.ACCOUNT_BANNED);
+                                "Tài khoản của bạn đã bị cấm. Vui lòng liên hệ bộ phận hỗ trợ.",
+                                ErrorCode.ACCOUNT_BANNED);
                         return;
                     }
                     if (status == UserStatus.INACTIVE) {
                         writeError(response, HttpServletResponse.SC_FORBIDDEN,
-                                "Account is deactivated", ErrorCode.ACCOUNT_INACTIVE);
+                                "Tài khoản của bạn đã bị vô hiệu hóa. Vui lòng liên hệ bộ phận hỗ trợ.",
+                                ErrorCode.ACCOUNT_INACTIVE);
                         return;
                     }
                 }

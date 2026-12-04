@@ -8,6 +8,9 @@ import kolbooking.datn.common.exception.BusinessException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.web.client.RestClient;
 
 import java.net.InetSocketAddress;
@@ -19,6 +22,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.*;
 
+@ExtendWith(OutputCaptureExtension.class)
 class AiPlannerClientTest {
     private HttpServer server;
     private final String token = UUID.randomUUID().toString();
@@ -63,6 +67,22 @@ class AiPlannerClientTest {
                 .isInstanceOfSatisfying(BusinessException.class,
                         e -> assertThat(e.getErrorCode()).isEqualTo("AI_SERVICE_BAD_RESPONSE"));
         assertThat(calls.get()).isOne();
+    }
+
+    @Test void plannerRejectionIsLoggedWithItsStatusOnly(CapturedOutput output) {
+        server.createContext("/internal/v2/plan", exchange -> {
+            byte[] bytes = """
+                    {"error":{"code":"PLANNER_BAD_RESPONSE"},"detail":"private provider text"}
+                    """.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(422, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        assertThatThrownBy(() -> client(Duration.ofSeconds(2)).plan(request()))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.getErrorCode()).isEqualTo("AI_SERVICE_BAD_RESPONSE"));
+        assertThat(output).contains("ai_planner_rejected reason=plan_422 status=422");
+        assertThat(output).doesNotContain("private provider text");
     }
 
     @Test void delayedResponseHitsReadTimeout() {

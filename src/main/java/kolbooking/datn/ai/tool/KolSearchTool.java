@@ -22,14 +22,14 @@ public class KolSearchTool {
     public Args parse(JsonNode arguments) {
         int limit = AiKolSearchService.DEFAULT_LIMIT;
         if (arguments == null || arguments.isNull()) return new Args(limit);
-        if (!arguments.isObject()) throw AiCriteriaValidator.badResponse();
+        if (!arguments.isObject()) throw AiCriteriaValidator.badResponse("search_tool_args");
         Iterator<String> fields = arguments.fieldNames();
         while (fields.hasNext()) {
-            if (!LIMIT.equals(fields.next())) throw AiCriteriaValidator.badResponse();
+            if (!LIMIT.equals(fields.next())) throw AiCriteriaValidator.badResponse("search_tool_args");
         }
         JsonNode value = arguments.get(LIMIT);
         if (value != null && !value.isNull()) {
-            if (!value.isIntegralNumber() || !value.canConvertToInt()) throw AiCriteriaValidator.badResponse();
+            if (!value.isIntegralNumber() || !value.canConvertToInt()) throw AiCriteriaValidator.badResponse("search_tool_args");
             limit = AiKolSearchService.normalizeLimit(value.intValue());
         }
         return new Args(limit);

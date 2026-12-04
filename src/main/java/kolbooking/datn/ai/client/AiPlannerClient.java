@@ -10,6 +10,7 @@ import kolbooking.datn.ai.dto.AiPlanning.Plan;
 import kolbooking.datn.ai.dto.AiPlanning.Request;
 import kolbooking.datn.ai.service.AiCriteriaValidator;
 import kolbooking.datn.common.exception.BusinessException;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
@@ -23,6 +24,7 @@ import java.net.HttpURLConnection;
 import java.net.SocketTimeoutException;
 import java.time.Duration;
 
+@Slf4j
 @Component
 public class AiPlannerClient {
     private static final int MAX_RESPONSE_BYTES = 16 * 1024;
@@ -69,7 +71,10 @@ public class AiPlannerClient {
             boolean probe = enterCircuit();
             try {
                 Plan plan = call(client.post().uri("/internal/v2/plan").body(request), Plan.class);
-                if (plan.intent() == null) throw AiCriteriaValidator.badResponse();
+                if (plan.intent() == null) {
+                    log.warn("ai_planner_rejected reason=missing_intent");
+                    throw AiCriteriaValidator.badResponse("planner_missing_intent");
+                }
                 leaveCircuit(probe, true);
                 return plan;
             } catch (RuntimeException failure) {
@@ -121,28 +126,57 @@ public class AiPlannerClient {
     private <T> T call(RestClient.RequestHeadersSpec<?> request, Class<T> responseType) {
         try {
             return request.exchange((ignored, response) -> {
-                if (response.getStatusCode().value() == 504) throw timeout();
-                if (response.getStatusCode().value() == 422) throw AiCriteriaValidator.badResponse();
-                if (!response.getStatusCode().is2xxSuccessful()) throw unavailable();
+                int status = response.getStatusCode().value();
+                if (status == 504) {
+                    log.warn("ai_planner_rejected reason=timeout status=504");
+                    throw timeout();
+                }
+                if (status == 422) {
+                    // The planner logs the failing check itself; this line only proves which side said no.
+                    log.warn("ai_planner_rejected reason=plan_422 status=422");
+                    throw AiCriteriaValidator.badResponse("planner_422");
+                }
+                if (!response.getStatusCode().is2xxSuccessful()) {
+                    log.warn("ai_planner_rejected reason=unavailable status={}", status);
+                    throw unavailable();
+                }
                 byte[] bytes = response.getBody().readNBytes(MAX_RESPONSE_BYTES + 1);
-                if (bytes.length == 0 || bytes.length > MAX_RESPONSE_BYTES) throw AiCriteriaValidator.badResponse();
+                if (bytes.length == 0 || bytes.length > MAX_RESPONSE_BYTES) {
+                    log.warn("ai_planner_rejected reason=response_size bytes={}", bytes.length);
+                    throw AiCriteriaValidator.badResponse("planner_body_size");
+                }
                 try {
                     T parsed = json.readValue(bytes, responseType);
-                    if (parsed == null) throw AiCriteriaValidator.badResponse();
+                    if (parsed == null) {
+                        log.warn("ai_planner_rejected reason=empty_body");
+                        throw AiCriteriaValidator.badResponse("planner_empty_body");
+                    }
                     return parsed;
                 } catch (IOException ignoredParseFailure) {
-                    throw AiCriteriaValidator.badResponse();
+                    // Duplicate keys, unknown fields and non-2xx-typed bodies land here; the body
+                    // itself is never logged because it may echo user data.
+                    log.warn("ai_planner_rejected reason=unparseable_body kind={}",
+                            ignoredParseFailure.getClass().getSimpleName());
+                    throw AiCriteriaValidator.badResponse("planner_unparseable_body");
                 }
             });
         } catch (ResourceAccessException ex) {
             for (Throwable cause = ex; cause != null; cause = cause.getCause()) {
-                if (cause instanceof SocketTimeoutException) throw timeout();
+                if (cause instanceof SocketTimeoutException) {
+                    log.warn("ai_planner_rejected reason=read_timeout");
+                    throw timeout();
+                }
             }
+            log.warn("ai_planner_rejected reason=unreachable");
             throw unavailable();
         } catch (RestClientException ex) {
             for (Throwable cause = ex; cause != null; cause = cause.getCause()) {
-                if (cause instanceof SocketTimeoutException) throw timeout();
+                if (cause instanceof SocketTimeoutException) {
+                    log.warn("ai_planner_rejected reason=read_timeout");
+                    throw timeout();
+                }
             }
+            log.warn("ai_planner_rejected reason=transport_error");
             throw unavailable();
         }
     }

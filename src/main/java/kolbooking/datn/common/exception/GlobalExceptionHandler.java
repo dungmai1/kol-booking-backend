@@ -95,6 +95,18 @@ public class GlobalExceptionHandler {
                 .body(ApiResponse.error("Access denied", ErrorCode.FORBIDDEN));
     }
 
+    /**
+     * Unknown route. Spring Boot hands every unclaimed path to the static resource handler,
+     * which raises this; without the handler below it reached {@link #handleGeneric} and
+     * answered 500 INTERNAL_ERROR instead of 404.
+     */
+    @ExceptionHandler(org.springframework.web.servlet.resource.NoResourceFoundException.class)
+    public ResponseEntity<ApiResponse<Void>> handleNoResource(
+            org.springframework.web.servlet.resource.NoResourceFoundException ex) {
+        return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                .body(ApiResponse.error("Resource not found", ErrorCode.RESOURCE_NOT_FOUND));
+    }
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiResponse<Void>> handleGeneric(Exception ex) {
         log.error("Unhandled exception", ex);

@@ -31,34 +31,34 @@ public class KolComparisonTool {
     public record Args(List<Long> kolIds, AiSearchCriteria criteria) {}
 
     public Args parse(JsonNode arguments) {
-        if (arguments == null || !arguments.isObject()) throw AiCriteriaValidator.badResponse();
+        if (arguments == null || !arguments.isObject()) throw AiCriteriaValidator.badResponse("comparison_tool_args");
         Iterator<String> fields = arguments.fieldNames();
         while (fields.hasNext()) {
-            if (!FIELDS.contains(fields.next())) throw AiCriteriaValidator.badResponse();
+            if (!FIELDS.contains(fields.next())) throw AiCriteriaValidator.badResponse("comparison_tool_args");
         }
         JsonNode idsNode = arguments.get("kolIds");
         if (idsNode == null || !idsNode.isArray() || idsNode.size() < 2 || idsNode.size() > 4) {
-            throw AiCriteriaValidator.badResponse();
+            throw AiCriteriaValidator.badResponse("comparison_tool_args");
         }
         LinkedHashSet<Long> ids = new LinkedHashSet<>();
         for (JsonNode node : idsNode) {
             if (!node.isIntegralNumber() || !node.canConvertToLong() || node.longValue() <= 0) {
-                throw AiCriteriaValidator.badResponse();
+                throw AiCriteriaValidator.badResponse("comparison_tool_args");
             }
-            if (!ids.add(node.longValue())) throw AiCriteriaValidator.badResponse();
+            if (!ids.add(node.longValue())) throw AiCriteriaValidator.badResponse("comparison_tool_args");
         }
         JsonNode criteriaNode = arguments.get("criteria");
         AiSearchCriteria criteria = null;
         if (criteriaNode != null && !criteriaNode.isNull()) {
-            if (!criteriaNode.isObject()) throw AiCriteriaValidator.badResponse();
+            if (!criteriaNode.isObject()) throw AiCriteriaValidator.badResponse("comparison_tool_args");
             Iterator<String> criteriaFields = criteriaNode.fieldNames();
             while (criteriaFields.hasNext()) {
-                if (!CRITERIA_FIELDS.contains(criteriaFields.next())) throw AiCriteriaValidator.badResponse();
+                if (!CRITERIA_FIELDS.contains(criteriaFields.next())) throw AiCriteriaValidator.badResponse("comparison_tool_args");
             }
             try {
                 criteria = json.treeToValue(criteriaNode, AiSearchCriteria.class);
             } catch (JsonProcessingException ex) {
-                throw AiCriteriaValidator.badResponse();
+                throw AiCriteriaValidator.badResponse("comparison_tool_args");
             }
         }
         return new Args(List.copyOf(ids), criteria);

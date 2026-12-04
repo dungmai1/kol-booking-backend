@@ -44,6 +44,7 @@ public class AiAssistantService {
     private final CategoryRepository categories;
     private final boolean structuredFallback;
     private final boolean shareShortlistWithPlanner;
+    private final boolean refinementHintsEnabled;
     private final MeterRegistry metrics;
     private final Semaphore slots;
     private final AiChatQuota quota = new AiChatQuota();
@@ -55,6 +56,7 @@ public class AiAssistantService {
             @Value("${app.ai-assistant.structured-fallback-enabled:false}") boolean structuredFallback,
             @Value("${app.ai-assistant.max-concurrent:8}") int maxConcurrent,
             @Value("${app.ai-assistant.share-shortlist-with-planner:false}") boolean shareShortlistWithPlanner,
+            @Value("${app.ai-assistant.refinement-hints-enabled:true}") boolean refinementHintsEnabled,
             MeterRegistry metrics) {
         if (maxConcurrent < 1) throw new IllegalArgumentException("Assistant concurrency limit must be positive");
         this.conversations = conversations;
@@ -66,6 +68,7 @@ public class AiAssistantService {
         this.categories = categories;
         this.structuredFallback = structuredFallback;
         this.shareShortlistWithPlanner = shareShortlistWithPlanner;
+        this.refinementHintsEnabled = refinementHintsEnabled;
         this.metrics = metrics;
         this.slots = new Semaphore(maxConcurrent);
     }
@@ -101,14 +104,21 @@ public class AiAssistantService {
                     .map(category -> new CategoryOption(category.getSlug(), category.getName())).toList();
             Plan plan = plan(turn, request, catalog);
             boolean fellBack = plan == null;
-            AiCriteriaValidator.Applied applied = plan == null ? null : validator.apply(turn.state(), plan, catalog);
+            // What the message itself states, so a plan that answers a refinement with a question —
+            // or drops a bound it cannot scope — still moves the criteria forward. Pending questions
+            // are evidence: a bare "300k đến 500k" answers the budget question that was asked.
+            AiRefinementHints.Hints hints = refinementHintsEnabled
+                    ? AiRefinementHints.read(request.message(), catalog, turn.state().clarificationSlots())
+                    : AiRefinementHints.Hints.NONE;
+            AiCriteriaValidator.Applied applied = plan == null ? null : validator.apply(turn.state(), plan, catalog, hints);
             State updated = applied == null ? turn.state() : applied.state();
             boolean outOfScope = plan != null && plan.intent() == Intent.OUT_OF_SCOPE;
             List<String> questions = fellBack || outOfScope ? List.of() : validator.questions(updated);
 
             boolean searchable = questions.isEmpty() && !outOfScope
-                    && (fellBack || (applied != null && applied.search() != null) || plan.intent() == Intent.SEARCH);
-            boolean compareRequested = !fellBack && questions.isEmpty() && !outOfScope
+                    && (fellBack || (applied != null && applied.search() != null) || plan.intent() == Intent.SEARCH
+                    || (plan.intent() == Intent.CLARIFY && applied != null && applied.fulfilledByMessage()));
+            boolean compareRequested = !fellBack && !outOfScope
                     && ((applied != null && applied.compare() != null) || plan.intent() == Intent.COMPARE);
 
             AiKolSearchService.Result found = new AiKolSearchService.Result(List.of(), false, null);
@@ -129,10 +139,12 @@ public class AiAssistantService {
             complete = true;
 
             AiComparisonResponse comparison = null;
-            if (compareRequested && questions.isEmpty()) {
-                ComparisonAttempt attempt = compare(applied, updated);
+            boolean referentOnly = updated.clarificationSlots().equals(List.of("KOL_REFERENCE"));
+            if (compareRequested && (questions.isEmpty() || referentOnly)) {
+                ComparisonAttempt attempt = compare(applied, updated, hints);
                 comparison = attempt.comparison();
-                if (attempt.question() != null) questions = List.of(attempt.question());
+                if (comparison != null) questions = List.of();
+                else if (questions.isEmpty()) questions = List.of(attempt.question());
             }
 
             String type = !questions.isEmpty() ? Intent.CLARIFY.name()
@@ -202,7 +214,7 @@ public class AiAssistantService {
 
     private record ComparisonAttempt(AiComparisonResponse comparison, String question) {}
 
-    private ComparisonAttempt compare(AiCriteriaValidator.Applied applied, State state) {
+    private ComparisonAttempt compare(AiCriteriaValidator.Applied applied, State state, AiRefinementHints.Hints hints) {
         List<Long> ids;
         KolAiCriteria criteria;
         if (applied != null && applied.compare() != null) {
@@ -213,6 +225,10 @@ public class AiAssistantService {
             criteria = applied.compare().criteria() == null
                     ? sessionCriteria(state)
                     : toolCriteria(applied.compare().criteria());
+        } else if (hints.kolIds().size() >= 2) {
+            // "so sánh KOL 44 và 73": the ids are in the message; visibility is checked below.
+            ids = hints.kolIds();
+            criteria = sessionCriteria(state);
         } else {
             ids = shortlist(state);
             if (ids.size() < 2 || ids.size() > 4) {
@@ -237,7 +253,7 @@ public class AiAssistantService {
         try {
             return resolver.resolveCriteria(criteria);
         } catch (BusinessException invalid) {
-            throw AiCriteriaValidator.badResponse();
+            throw AiCriteriaValidator.badResponse("comparison_criteria");
         }
     }
 
